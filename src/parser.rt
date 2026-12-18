@@ -7,7 +7,7 @@ use crate::Word;
 pub enum Value { Text(Text), Bool(bool), U32(u32) }
 
 #[derive(Copy, Drop)]
-pub enum ValueSource { CommandLine, DefaultValue }
+pub enum ValueSource { CommandLine, EnvVariable, DefaultValue }
 
 #[derive(Copy, Drop)]
 pub struct Missing {}
@@ -99,7 +99,7 @@ impl Matches {
 
     pub(crate) fn explicit(&self, id: &Text) -> bool {
         if let Ok(i) = self.find(id) {
-            if let ValueSource::CommandLine = self.hits[i].source { return true; }
+            match self.hits[i].source { ValueSource::DefaultValue => {}, _ => return true }
         }
         false
     }
@@ -188,6 +188,44 @@ impl Matches {
             if end == word.end { return Ok(()); }
             start = end + 1;
         }
+    }
+
+    /// Resolve the environment before enforcing relationships. CLI values
+    /// take precedence even if the overridden variable is malformed.
+    pub(crate) fn apply_env<const N: usize>(&mut self, spec: &Spec, bytes: &[u8; N], len: usize)
+        -> Result<(), Error> {
+        if len > N { return Err(spec.error(ErrorKind::InvalidLength, len, Text::empty())); }
+        let mut i = 0usize;
+        while i < spec.len {
+            let arg = &spec.args[i];
+            i += 1;
+            if arg.env.len == 0 || self.explicit(&arg.id) { continue; }
+            let mut at = 0usize;
+            let mut value = Word { start: 0, end: 0 };
+            while at < len {
+                let start = at;
+                while at < len && bytes[at] != 0 && bytes[at] != b'=' { at += 1; }
+                if at < len && bytes[at] == b'=' {
+                    let key = Word { start, end: at };
+                    at += 1;
+                    let from = at;
+                    while at < len && bytes[at] != 0 { at += 1; }
+                    if arg.env.matches(bytes, &key) { value = Word { start: from, end: at }; }
+                }
+                if at < len { at += 1; }
+            }
+            if value.start == 0 { continue; }
+            let mut resolved = *arg;
+            match resolved.action {
+                ArgAction::SetTrue | ArgAction::SetFalse => resolved.parser = ValueParser::Bool,
+                ArgAction::Count => resolved.parser = ValueParser::range(0, 4294967295),
+                _ => {}
+            }
+            if let Err(e) = self.values(spec, &resolved, bytes, &value, ValueSource::EnvVariable) {
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn finish(&mut self, spec: &Spec, end: usize) -> Result<(), Error> {
