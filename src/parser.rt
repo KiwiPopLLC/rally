@@ -15,7 +15,7 @@ pub struct Missing {}
 #[derive(Copy, Drop)]
 struct Hit { id: Text, value: Value, source: ValueSource, offset: usize }
 
-#[derive(Drop)]
+#[derive(Copy, Drop)]
 pub struct Matches { hits: [Hit; 24], len: usize }
 
 #[derive(Drop)]
@@ -34,44 +34,60 @@ impl<'a> Values<'a> {
 
 #[derive(Drop)]
 pub struct ArgMatches {
-    pub(crate) root: Matches,
-    pub(crate) child: Matches,
-    pub(crate) name: Text,
+    pub(crate) levels: [Matches; 9],
+    pub(crate) names: [Text; 9],
+    pub(crate) depth: usize,
 }
 
 impl ArgMatches {
-    pub(crate) fn new() -> ArgMatches {
-        ArgMatches { root: Matches::new(), child: Matches::new(), name: Text::empty() }
+    pub(crate) fn new(name: Text) -> ArgMatches {
+        let mut names = [Text::empty(); 9];
+        names[0] = name;
+        ArgMatches { levels: [Matches::new(); 9], names, depth: 0 }
     }
 
-    pub fn root(&self) -> &Matches { &self.root }
+    pub fn root(&self) -> &Matches { &self.levels[0] }
+    pub fn depth(&self) -> usize { self.depth }
+
+    /// The executable is at depth zero. Each following level is a selected child.
+    pub fn command_at(&self, depth: usize) -> Result<(&Text, &Matches), Missing> {
+        if depth > self.depth { return Err(Missing {}); }
+        Ok((&self.names[depth], &self.levels[depth]))
+    }
 
     pub fn subcommand_name(&self) -> Result<&Text, Missing> {
-        if self.name.len == 0 { return Err(Missing {}); }
-        Ok(&self.name)
+        if self.depth == 0 { return Err(Missing {}); }
+        Ok(&self.names[1])
     }
 
+    /// Resolve a direct child or a space-separated path below the root.
     pub fn subcommand_matches<const N: usize>(&self, name: &[u8; N]) -> Result<&Matches, Missing> {
-        if self.name.len == 0 || !self.name.is(name) { return Err(Missing {}); }
-        Ok(&self.child)
+        let mut pos = 0usize;
+        let mut level = 0usize;
+        while pos < N {
+            let word = crate::next(name, N, pos);
+            if word.start == N { break; }
+            level += 1;
+            if level > self.depth || !self.names[level].matches(name, &word) { return Err(Missing {}); }
+            pos = word.end;
+        }
+        if level == 0 { return Err(Missing {}); }
+        Ok(&self.levels[level])
     }
 
-    pub fn subcommand(&self) -> Result<(&Text, &Matches), Missing> {
-        if self.name.len == 0 { return Err(Missing {}); }
-        Ok((&self.name, &self.child))
-    }
+    pub fn subcommand(&self) -> Result<(&Text, &Matches), Missing> { self.command_at(1) }
 
     pub fn get_one<const N: usize>(&self, id: &[u8; N]) -> Result<&Value, Missing> {
-        self.root.get_one(id)
+        self.root().get_one(id)
     }
 
-    pub fn get_many<const N: usize>(&self, id: &[u8; N]) -> Values<'_> { self.root.get_many(id) }
-    pub fn get_flag<const N: usize>(&self, id: &[u8; N]) -> bool { self.root.get_flag(id) }
-    pub fn get_count<const N: usize>(&self, id: &[u8; N]) -> u32 { self.root.get_count(id) }
-    pub fn contains_id<const N: usize>(&self, id: &[u8; N]) -> bool { self.root.contains_id(id) }
-    pub fn index_of<const N: usize>(&self, id: &[u8; N]) -> Result<usize, Missing> { self.root.index_of(id) }
+    pub fn get_many<const N: usize>(&self, id: &[u8; N]) -> Values<'_> { self.root().get_many(id) }
+    pub fn get_flag<const N: usize>(&self, id: &[u8; N]) -> bool { self.root().get_flag(id) }
+    pub fn get_count<const N: usize>(&self, id: &[u8; N]) -> u32 { self.root().get_count(id) }
+    pub fn contains_id<const N: usize>(&self, id: &[u8; N]) -> bool { self.root().contains_id(id) }
+    pub fn index_of<const N: usize>(&self, id: &[u8; N]) -> Result<usize, Missing> { self.root().index_of(id) }
     pub fn value_source<const N: usize>(&self, id: &[u8; N]) -> Result<ValueSource, Missing> {
-        self.root.value_source(id)
+        self.root().value_source(id)
     }
 }
 

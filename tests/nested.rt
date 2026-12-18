@@ -1,0 +1,99 @@
+use rally::builder::Command;
+use rally::{Arg, ArgAction, Value, ValueParser, ValueSource};
+use rally::error::ErrorKind;
+
+fn tools() -> Command {
+    let show = Command::new(b"show")
+        .arg(Arg::new(b"id").required(true))
+        .arg(Arg::new(b"limit").long(b"limit").env(b"LIMIT")
+            .value_parser(ValueParser::range(1, 99)).default_value(b"5"));
+    let dogs = Command::new(b"dogs").subcommand_required(true)
+        .arg(Arg::new(b"v").short(b'v').action(ArgAction::Count))
+        .subcommand(show)
+        .subcommand(Command::new(b"history").subcommand_required(true)
+            .subcommand(Command::new(b"show").arg(Arg::new(b"id").required(true))));
+    Command::new(b"tool")
+        .arg(Arg::new(b"v").short(b'v').action(ArgAction::Count))
+        .subcommand(Command::new(b"cats").subcommand(Command::new(b"show")))
+        .subcommand(dogs)
+}
+
+fn selected(app: &Command) -> u8 {
+    let m = match app.try_get_matches_from_with_env(b"tool -v dogs -vv show kiwi", b"LIMIT=12") {
+        Ok(m) => m, _ => return 180,
+    };
+    if m.depth() != 2 || m.get_count(b"v") != 1 { return 181; }
+    let dogs = match m.subcommand_matches(b"dogs") { Ok(m) => m, _ => return 182 };
+    if dogs.get_count(b"v") != 2 || dogs.contains_id(b"id") { return 183; }
+    let leaf = match m.subcommand_matches(b"dogs show") { Ok(m) => m, _ => return 184 };
+    match leaf.get_one(b"limit") { Ok(Value::U32(12)) => {}, _ => return 185 }
+    match leaf.value_source(b"limit") { Ok(ValueSource::EnvVariable) => {}, _ => return 186 }
+    match leaf.get_one(b"id") { Ok(Value::Text(t)) => if !t.is(b"kiwi") { return 187; }, _ => return 188 }
+    if let Ok(_) = m.subcommand_matches(b"cats show") { return 189; }
+    if let Ok(_) = m.command_at(3) { return 190; }
+    let argv = b"tool\0dogs\0history\0show\0kiwi pup\0";
+    let other = match app.try_get_matches_from_argv(argv, 32) { Ok(m) => m, _ => return 191 };
+    let (name, scope) = match other.command_at(3) { Ok(s) => s, _ => return 192 };
+    if !name.is(b"show") || scope.contains_id(b"limit") { return 193; }
+    match scope.get_one(b"id") { Ok(Value::Text(t)) => if !t.is(b"kiwi pup") { return 194; }, _ => return 195 }
+    // An environment value bound to a different branch is irrelevant.
+    if let Err(_) = app.try_get_matches_from_with_env(b"tool cats show", b"LIMIT=bad") { return 196; }
+    0
+}
+
+fn failures(app: &Command) -> u8 {
+    match app.try_get_matches_from(b"tool dogs history") {
+        Err(e) => match e.kind {
+            ErrorKind::MissingSubcommand => if !e.command.is(b"history") { return 197; },
+            _ => return 198,
+        },
+        _ => return 199,
+    }
+    match app.try_get_matches_from(b"tool dogs other") {
+        Err(e) => match e.kind {
+            ErrorKind::InvalidSubcommand => if e.offset != 10 || !e.command.is(b"dogs") { return 200; },
+            _ => return 201,
+        },
+        _ => return 202,
+    }
+    match app.try_get_matches_from(b"tool dogs show --help") {
+        Err(e) => match e.kind {
+            ErrorKind::DisplayHelp => if !e.command.is(b"show") { return 203; },
+            _ => return 204,
+        },
+        _ => return 205,
+    }
+    let mut help = [0u8; 256];
+    let n = match app.render_subcommand_help(b"dogs history show", &mut help) { Ok(n) => n, _ => return 206 };
+    let want = b"Usage: tool dogs history show <id>\n  <id>\n  -h, --help  Print help\n";
+    if n != 67 { return 207; }
+    let mut i = 0usize;
+    while i < n { if help[i] != want[i] { return 208; } i += 1; }
+    let mut tiny = [7u8; 3];
+    if let Ok(_) = app.render_subcommand_help(b"dogs history", &mut tiny) { return 209; }
+    if tiny[0] != 7 { return 210; }
+    0
+}
+
+fn bounds() -> u8 {
+    let dup = Command::new(b"tool").subcommand(Command::new(b"dogs")
+        .subcommand(Command::new(b"show")).subcommand(Command::new(b"show")));
+    match dup.validate() { Err(e) => if !e.command.is(b"dogs") { return 211; }, _ => return 212 }
+    let mut cmd = Command::new(b"x");
+    let mut i = 0usize;
+    while i < 8 { cmd = Command::new(b"x").subcommand(cmd); i += 1; }
+    let m = match cmd.try_get_matches_from(b"x x x x x x x x x") { Ok(m) => m, _ => return 213 };
+    if m.depth() != 8 { return 214; }
+    if let Err(_) = m.subcommand_matches(b"x x x x x x x x") { return 215; }
+    if let Ok(()) = Command::new(b"x").subcommand(cmd).validate() { return 216; }
+    0
+}
+
+pub fn run() -> u8 {
+    let app = tools();
+    let code = selected(&app);
+    if code != 0 { return code; }
+    let code = failures(&app);
+    if code != 0 { return code; }
+    bounds()
+}

@@ -93,26 +93,26 @@ impl<'a, const N: usize> Input<'a, N> {
         if !command.root.name.matches(self.bytes, &first) {
             return Err(command.root.error(ErrorKind::UnknownCommand, first.start, Text::empty()));
         }
-        let mut spec = &command.root;
-        let mut result = ArgMatches::new();
+        let mut id = 0usize;
+        let mut path = [0usize; 9];
+        let mut result = ArgMatches::new(command.root.name);
         let mut options = true;
         while self.cursor < self.len {
             let word = self.word();
             if word.start == self.len { break; }
             if options && matches(self.bytes, &word, b"--") { options = false; continue; }
-            if options && result.name.len == 0 {
-                let mut i = 0usize;
-                while i < command.len {
-                    if command.children[i].name.matches(self.bytes, &word) { break; }
-                    i += 1;
-                }
-                if i < command.len {
-                    spec = &command.children[i];
-                    result.name = spec.name;
+            if options {
+                let child = command.find_child(id, self.bytes, &word);
+                if child != 0 {
+                    id = child;
+                    result.depth += 1;
+                    path[result.depth] = id;
+                    result.names[result.depth] = command.node(id).name;
                     continue;
                 }
             }
-            let hits = if result.name.len == 0 { &mut result.root } else { &mut result.child };
+            let spec = command.node(id);
+            let hits = &mut result.levels[result.depth];
             if options && word.end - word.start > 1 && self.bytes[word.start] == b'-' {
                 if self.bytes[word.start + 1] == b'-' {
                     if let Err(e) = self.long(spec, hits, &word) { return Err(e); }
@@ -130,7 +130,7 @@ impl<'a, const N: usize> Input<'a, N> {
                     i += 1;
                 }
                 if i >= spec.len {
-                    let kind = if command.len > 0 && result.name.len == 0 && options {
+                    let kind = if options && command.has_children(id) {
                         ErrorKind::InvalidSubcommand
                     } else { ErrorKind::UnknownArgument };
                     return Err(spec.error(kind, word.start, Text::read(self.bytes, word.start, word.end)));
@@ -140,13 +140,18 @@ impl<'a, const N: usize> Input<'a, N> {
                 }
             }
         }
-        if let Err(e) = result.root.apply_env(&command.root, env, env_len) { return Err(e); }
-        if let Err(e) = result.root.finish(&command.root, self.len) { return Err(e); }
-        if result.name.len > 0 {
-            if let Err(e) = result.child.apply_env(spec, env, env_len) { return Err(e); }
-            if let Err(e) = result.child.finish(spec, self.len) { return Err(e); }
-        } else if command.required {
-            return Err(spec.error(ErrorKind::MissingSubcommand, self.len, Text::empty()));
+        // Finalize only the selected path. Siblings can reuse names, IDs
+        // and environment keys without influencing the current invocation.
+        let mut level = 0usize;
+        while level <= result.depth {
+            let spec = command.node(path[level]);
+            let hits = &mut result.levels[level];
+            if let Err(e) = hits.apply_env(spec, env, env_len) { return Err(e); }
+            if let Err(e) = hits.finish(spec, self.len) { return Err(e); }
+            if level == result.depth && spec.required {
+                return Err(spec.error(ErrorKind::MissingSubcommand, self.len, Text::empty()));
+            }
+            level += 1;
         }
         Ok(result)
     }
