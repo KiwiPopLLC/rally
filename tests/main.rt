@@ -1,3 +1,4 @@
+mod builder;
 use rally::{Command, Error, serve};
 
 fn equals<const M: usize>(text: &[u8; 64], n: usize, expected: &[u8; M]) -> bool {
@@ -73,5 +74,7 @@ fn main() -> u8 {
     if a != 0 { return a; }
     let b = errors();
     if b != 0 { return b; }
-    renamed()
+    let c = renamed();
+    if c != 0 { return c; }
+    builder::run()
 }

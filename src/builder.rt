@@ -1,0 +1,459 @@
+//! Inline command definitions. A builder can be reused for many invocations.
+use crate::error::{Error, ErrorKind};
+use crate::{Line, Word};
+
+#[derive(Copy, Drop)]
+pub struct Text {
+    pub(crate) bytes: [u8; 48],
+    pub(crate) len: usize,
+    valid: bool,
+}
+
+impl Text {
+    pub(crate) fn empty() -> Text { Text { bytes: [0u8; 48], len: 0, valid: true } }
+
+    pub(crate) fn from<const N: usize>(bytes: &[u8; N]) -> Text {
+        Text::read(bytes, 0, N)
+    }
+
+    pub(crate) fn read<const N: usize>(bytes: &[u8; N], start: usize, end: usize) -> Text {
+        let mut text = Text::empty();
+        if end > N || start > end || end - start > 48 {
+            text.valid = false;
+            return text;
+        }
+        let mut i = start;
+        while i < end {
+            text.bytes[i - start] = bytes[i];
+            i += 1;
+        }
+        text.len = end - start;
+        text
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ self.now.len }
+    {
+        self.len
+    }
+
+    pub fn bytes(&self) -> &[u8; 48] { &self.bytes }
+
+    pub fn is<const N: usize>(&self, name: &[u8; N]) -> bool {
+        self.matches(name, &Word { start: 0, end: N })
+    }
+
+    pub(crate) fn matches<const N: usize>(&self, bytes: &[u8; N], word: &Word) -> bool {
+        if !self.valid || self.len != word.end - word.start { return false; }
+        let mut i = 0usize;
+        while i < self.len {
+            if self.bytes[i] != bytes[word.start + i] { return false; }
+            i += 1;
+        }
+        true
+    }
+
+    pub(crate) fn same(&self, other: &Text) -> bool {
+        other.valid && self.matches(&other.bytes, &Word { start: 0, end: other.len })
+    }
+
+    fn label(&self) -> bool {
+        if !self.valid || self.len == 0 || self.bytes[0] == b'-' { return false; }
+        let mut i = 0usize;
+        while i < self.len {
+            let b = self.bytes[i];
+            if b < 33 || b > 126 || b == b'=' { return false; }
+            i += 1;
+        }
+        true
+    }
+
+    fn write<const N: usize>(&self, out: &mut Line<N>) {
+        let mut i = 0usize;
+        while i < self.len {
+            out.byte(self.bytes[i]);
+            i += 1;
+        }
+    }
+}
+
+#[derive(Copy, Drop)]
+pub enum ArgAction { Set, SetTrue, SetFalse, Append, Count }
+
+impl ArgAction {
+    pub fn takes_values(&self) -> bool {
+        match self {
+            ArgAction::Set => true,
+            ArgAction::Append => true,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Copy, Drop)]
+pub enum ValueParser {
+    String,
+    Bool,
+    U32 { min: u32, max: u32 },
+    OneOf(Text),
+}
+
+impl ValueParser {
+    pub fn range(min: u32, max: u32) -> ValueParser { ValueParser::U32 { min, max } }
+    pub fn one_of<const N: usize>(choices: &[u8; N]) -> ValueParser {
+        ValueParser::OneOf(Text::from(choices))
+    }
+}
+
+#[derive(Copy, Drop)]
+pub struct Arg {
+    pub(crate) id: Text,
+    pub(crate) long: Text,
+    pub(crate) short: u8,
+    pub(crate) action: ArgAction,
+    pub(crate) parser: ValueParser,
+    pub(crate) required: bool,
+    pub(crate) conflict: Text,
+    pub(crate) dependency: Text,
+    pub(crate) default: Text,
+    pub(crate) has_default: bool,
+    pub(crate) delimiter: u8,
+    pub(crate) allow_hyphens: bool,
+    value_name: Text,
+    help: Text,
+    valid: bool,
+}
+
+impl Arg {
+    pub fn new<const N: usize>(id: &[u8; N]) -> Arg {
+        let name = Text::from(id);
+        Arg {
+            id: name, long: Text::empty(), short: 0, action: ArgAction::Set,
+            parser: ValueParser::String, required: false, conflict: Text::empty(),
+            dependency: Text::empty(), default: Text::empty(), has_default: false,
+            delimiter: 0, allow_hyphens: false, value_name: name, help: Text::empty(), valid: true,
+        }
+    }
+
+    pub fn short(mut self, flag: u8) -> Arg {
+        if flag < 33 || flag > 126 || flag == b'-' || flag == b'=' { self.valid = false; }
+        self.short = flag;
+        self
+    }
+
+    pub fn long<const N: usize>(mut self, flag: &[u8; N]) -> Arg {
+        self.long = Text::from(flag);
+        if !self.long.label() { self.valid = false; }
+        self
+    }
+
+    pub fn action(mut self, action: ArgAction) -> Arg { self.action = action; self }
+    pub fn required(mut self, yes: bool) -> Arg { self.required = yes; self }
+    pub fn value_parser(mut self, parser: ValueParser) -> Arg { self.parser = parser; self }
+    pub fn allow_hyphen_values(mut self, yes: bool) -> Arg { self.allow_hyphens = yes; self }
+
+    pub fn value_delimiter(mut self, delimiter: u8) -> Arg {
+        if delimiter == 0 { self.valid = false; }
+        self.delimiter = delimiter;
+        self
+    }
+
+    pub fn default_value<const N: usize>(mut self, value: &[u8; N]) -> Arg {
+        self.default = Text::from(value);
+        self.has_default = true;
+        self
+    }
+
+    pub fn help<const N: usize>(mut self, message: &[u8; N]) -> Arg {
+        self.help = Text::from(message);
+        self
+    }
+
+    pub fn value_name<const N: usize>(mut self, name: &[u8; N]) -> Arg {
+        self.value_name = Text::from(name);
+        self
+    }
+
+    pub fn conflicts_with<const N: usize>(mut self, id: &[u8; N]) -> Arg {
+        self.conflict = Text::from(id);
+        if !self.conflict.label() { self.valid = false; }
+        self
+    }
+
+    pub fn requires_arg<const N: usize>(mut self, id: &[u8; N]) -> Arg {
+        self.dependency = Text::from(id);
+        if !self.dependency.label() { self.valid = false; }
+        self
+    }
+
+    pub(crate) fn positional(&self) -> bool { self.short == 0 && self.long.len == 0 }
+
+    fn valid_arg(&self) -> bool {
+        if !self.valid || !self.id.label() || !self.value_name.label()
+            || !self.default.valid || !self.help.valid { return false; }
+        if self.short == b'h' || self.long.is(b"help") { return false; }
+        if self.conflict.same(&self.id) || self.dependency.same(&self.id) { return false; }
+        if self.conflict.len != 0 && self.conflict.same(&self.dependency) { return false; }
+        if !self.action.takes_values() && (self.positional() || self.has_default) { return false; }
+        if self.delimiter != 0 {
+            if let ArgAction::Append = self.action {} else { return false; }
+        }
+        match &self.parser {
+            ValueParser::U32 { min, max } => if *min > *max { return false; },
+            ValueParser::OneOf(choices) => {
+                if !choices.valid || choices.len == 0 || choices.bytes[choices.len - 1] == b',' { return false; }
+                let mut i = 0usize;
+                while i < choices.len {
+                    if choices.bytes[i] == b',' && (i == 0 || choices.bytes[i - 1] == b',') { return false; }
+                    i += 1;
+                }
+            },
+            _ => {},
+        }
+        true
+    }
+
+    fn write<const N: usize>(&self, out: &mut Line<N>, full: bool) {
+        if self.short != 0 && (full || self.long.len == 0) {
+            out.byte(b'-');
+            out.byte(self.short);
+            if self.long.len != 0 { out.text(b", "); }
+        }
+        if self.long.len != 0 {
+            out.text(b"--");
+            self.long.write(out);
+        }
+        if self.action.takes_values() {
+            if !self.positional() { out.byte(b' '); }
+            out.byte(b'<');
+            self.value_name.write(out);
+            out.byte(b'>');
+        }
+        if let ArgAction::Append = self.action { out.text(b"..."); }
+        if let ArgAction::Count = self.action { out.text(b"..."); }
+        if full {
+            if self.help.len != 0 { out.text(b"  "); self.help.write(out); }
+            if self.has_default {
+                out.text(b" [default ");
+                self.default.write(out);
+                out.byte(b']');
+            }
+        }
+    }
+}
+
+#[derive(Copy, Drop)]
+pub(crate) struct Spec {
+    pub(crate) name: Text,
+    pub(crate) version: Text,
+    about: Text,
+    pub(crate) args: [Arg; 8],
+    pub(crate) len: usize,
+    valid: bool,
+}
+
+impl Spec {
+    fn new(name: Text) -> Spec {
+        Spec {
+            name, version: Text::empty(), about: Text::empty(),
+            args: [Arg::new(b""); 8], len: 0, valid: true,
+        }
+    }
+
+    pub(crate) fn error(&self, kind: ErrorKind, offset: usize, argument: Text) -> Error {
+        Error { kind, argument, offset, command: self.name }
+    }
+
+    fn contains(&self, id: &Text) -> bool {
+        let mut i = 0usize;
+        while i < self.len {
+            if self.args[i].id.same(id) { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    fn validate(&self) -> Result<(), Error> {
+        if !self.valid || !self.name.label() || !self.version.valid || !self.about.valid {
+            return Err(self.error(ErrorKind::InvalidDefinition, 0, self.name));
+        }
+        let mut i = 0usize;
+        let mut variable = false;
+        let mut optional = false;
+        while i < self.len {
+            let arg = &self.args[i];
+            let invalid = self.error(ErrorKind::InvalidDefinition, 0, arg.id);
+            if !arg.valid_arg() || (arg.has_default && arg.required) { return Err(invalid); }
+            if arg.has_default {
+                if let Err(e) = crate::parser::validate_default(self, arg) { return Err(e); }
+            }
+            if self.version.len != 0 && (arg.short == b'V' || arg.long.is(b"version")) { return Err(invalid); }
+            if arg.conflict.len > 0 && !self.contains(&arg.conflict) { return Err(invalid); }
+            if arg.dependency.len > 0 && !self.contains(&arg.dependency) { return Err(invalid); }
+            if arg.positional() {
+                if variable || (optional && arg.required) { return Err(invalid); }
+                if let ArgAction::Append = arg.action { variable = true; }
+                if !arg.required { optional = true; }
+            }
+            let mut j = 0usize;
+            while j < i {
+                let other = &self.args[j];
+                if arg.id.same(&other.id) || (arg.short != 0 && arg.short == other.short)
+                    || (arg.long.len != 0 && arg.long.same(&other.long)) { return Err(invalid); }
+                j += 1;
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Drop)]
+pub struct Command {
+    pub(crate) root: Spec,
+    pub(crate) children: [Spec; 3],
+    pub(crate) len: usize,
+    pub(crate) required: bool,
+}
+
+impl Command {
+    pub fn new<const N: usize>(name: &[u8; N]) -> Command {
+        Command {
+            root: Spec::new(Text::from(name)), children: [Spec::new(Text::empty()); 3],
+            len: 0, required: false,
+        }
+    }
+
+    pub fn arg(mut self, arg: Arg) -> Command {
+        if self.root.len >= 8 { self.root.valid = false; return self; }
+        self.root.args[self.root.len] = arg;
+        self.root.len += 1;
+        self
+    }
+
+    pub fn about<const N: usize>(mut self, about: &[u8; N]) -> Command {
+        self.root.about = Text::from(about);
+        self
+    }
+
+    pub fn version<const N: usize>(mut self, version: &[u8; N]) -> Command {
+        self.root.version = Text::from(version);
+        self
+    }
+
+    pub fn subcommand(mut self, child: Command) -> Command {
+        if self.len >= 3 || child.len > 0 || child.required {
+            self.root.valid = false;
+            return self;
+        }
+        self.children[self.len] = child.root;
+        self.len += 1;
+        self
+    }
+
+    pub fn subcommand_required(mut self, yes: bool) -> Command { self.required = yes; self }
+
+    pub fn validate(&self) -> Result<(), Error> {
+        if let Err(e) = self.root.validate() { return Err(e); }
+        let mut i = 0usize;
+        while i < self.len {
+            let child = &self.children[i];
+            if let Err(e) = child.validate() { return Err(e); }
+            let mut j = 0usize;
+            while j < i {
+                if child.name.same(&self.children[j].name) {
+                    return Err(self.root.error(ErrorKind::InvalidDefinition, 0, child.name));
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        if self.len == 0 && self.required {
+            return Err(self.root.error(ErrorKind::InvalidDefinition, 0, self.root.name));
+        }
+        Ok(())
+    }
+
+    pub fn render_help<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
+        self.render(&self.root, out, true, false, false)
+    }
+
+    pub fn render_usage<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
+        self.render(&self.root, out, false, false, false)
+    }
+
+    pub fn render_version<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
+        self.render(&self.root, out, false, false, true)
+    }
+
+    pub fn render_subcommand_help<const N: usize, const M: usize>(
+        &self, name: &[u8; M], out: &mut [u8; N]
+    ) -> Result<usize, Error> {
+        let mut i = 0usize;
+        while i < self.len {
+            if self.children[i].name.is(name) {
+                return self.render(&self.children[i], out, true, true, false);
+            }
+            i += 1;
+        }
+        Err(self.root.error(ErrorKind::InvalidSubcommand, 0, Text::from(name)))
+    }
+
+    fn render<const N: usize>(
+        &self, spec: &Spec, out: &mut [u8; N], full: bool, child: bool, version: bool
+    ) -> Result<usize, Error> {
+        if let Err(e) = self.validate() { return Err(e); }
+        let mut line = Line { buf: [0u8; N], len: 0, full: false };
+        if version {
+            spec.name.write(&mut line);
+            if spec.version.len != 0 { line.byte(b' '); spec.version.write(&mut line); }
+            line.byte(b'\n');
+        } else {
+            if full && spec.about.len > 0 { spec.about.write(&mut line); line.byte(b'\n'); }
+            line.text(b"Usage: ");
+            if child { self.root.name.write(&mut line); line.byte(b' '); }
+            spec.name.write(&mut line);
+            let mut i = 0usize;
+            while i < spec.len {
+                let arg = &spec.args[i];
+                line.byte(b' ');
+                if !arg.required { line.byte(b'['); }
+                arg.write(&mut line, false);
+                if !arg.required { line.byte(b']'); }
+                i += 1;
+            }
+            if !child && self.len > 0 {
+                if self.required { line.text(b" <COMMAND>"); } else { line.text(b" [COMMAND]"); }
+            }
+            line.byte(b'\n');
+            if full {
+                let mut j = 0usize;
+                while j < spec.len {
+                    line.text(b"  ");
+                    spec.args[j].write(&mut line, true);
+                    line.byte(b'\n');
+                    j += 1;
+                }
+                line.text(b"  -h, --help  Print help\n");
+                if spec.version.len > 0 { line.text(b"  -V, --version  Print version\n"); }
+                if !child && self.len > 0 {
+                    line.text(b"Commands:\n");
+                    let mut k = 0usize;
+                    while k < self.len {
+                        line.text(b"  ");
+                        self.children[k].name.write(&mut line);
+                        line.text(b"  ");
+                        self.children[k].about.write(&mut line);
+                        line.byte(b'\n');
+                        k += 1;
+                    }
+                }
+            }
+        }
+        if line.full { return Err(spec.error(ErrorKind::BufferTooSmall, 0, Text::empty())); }
+        let mut i = 0usize;
+        while i < line.len { out[i] = line.buf[i]; i += 1; }
+        Ok(line.len)
+    }
+}

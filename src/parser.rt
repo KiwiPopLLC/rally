@@ -1,0 +1,275 @@
+//! Keep typed values and their original byte offsets, including repeated values.
+use crate::builder::{Arg, ArgAction, Spec, Text, ValueParser};
+use crate::error::{Error, ErrorKind};
+use crate::Word;
+
+#[derive(Copy, Drop)]
+pub enum Value { Text(Text), Bool(bool), U32(u32) }
+
+#[derive(Copy, Drop)]
+pub enum ValueSource { CommandLine, DefaultValue }
+
+#[derive(Copy, Drop)]
+pub struct Missing {}
+
+#[derive(Copy, Drop)]
+struct Hit { id: Text, value: Value, source: ValueSource, offset: usize }
+
+#[derive(Drop)]
+pub struct Matches { hits: [Hit; 24], len: usize }
+
+#[derive(Drop)]
+pub struct Values<'a> { matches: &'a Matches, key: Text, index: usize }
+
+impl<'a> Values<'a> {
+    pub fn next(&mut self) -> Result<&'a Value, Missing> {
+        while self.index < self.matches.len {
+            let i = self.index;
+            self.index += 1;
+            if self.key.same(&self.matches.hits[i].id) { return Ok(&self.matches.hits[i].value); }
+        }
+        Err(Missing {})
+    }
+}
+
+#[derive(Drop)]
+pub struct ArgMatches {
+    pub(crate) root: Matches,
+    pub(crate) child: Matches,
+    pub(crate) name: Text,
+}
+
+impl ArgMatches {
+    pub(crate) fn new() -> ArgMatches {
+        ArgMatches { root: Matches::new(), child: Matches::new(), name: Text::empty() }
+    }
+
+    pub fn subcommand_name(&self) -> Result<&Text, Missing> {
+        if self.name.len == 0 { return Err(Missing {}); }
+        Ok(&self.name)
+    }
+
+    pub fn subcommand_matches<const N: usize>(&self, name: &[u8; N]) -> Result<&Matches, Missing> {
+        if self.name.len == 0 || !self.name.is(name) { return Err(Missing {}); }
+        Ok(&self.child)
+    }
+
+    pub fn subcommand(&self) -> Result<(&Text, &Matches), Missing> {
+        if self.name.len == 0 { return Err(Missing {}); }
+        Ok((&self.name, &self.child))
+    }
+
+    pub fn get_one<const N: usize>(&self, id: &[u8; N]) -> Result<&Value, Missing> {
+        self.root.get_one(id)
+    }
+
+    pub fn get_many<const N: usize>(&self, id: &[u8; N]) -> Values<'_> { self.root.get_many(id) }
+    pub fn get_flag<const N: usize>(&self, id: &[u8; N]) -> bool { self.root.get_flag(id) }
+    pub fn get_count<const N: usize>(&self, id: &[u8; N]) -> u32 { self.root.get_count(id) }
+    pub fn contains_id<const N: usize>(&self, id: &[u8; N]) -> bool { self.root.contains_id(id) }
+    pub fn index_of<const N: usize>(&self, id: &[u8; N]) -> Result<usize, Missing> { self.root.index_of(id) }
+    pub fn value_source<const N: usize>(&self, id: &[u8; N]) -> Result<ValueSource, Missing> {
+        self.root.value_source(id)
+    }
+}
+
+impl Matches {
+    fn new() -> Matches {
+        let empty = Hit { id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
+        Matches { hits: [empty; 24], len: 0 }
+    }
+
+    fn find(&self, id: &Text) -> Result<usize, Missing> {
+        let mut i = 0usize;
+        while i < self.len {
+            if self.hits[i].id.same(id) { return Ok(i); }
+            i += 1;
+        }
+        Err(Missing {})
+    }
+
+    pub(crate) fn explicit(&self, id: &Text) -> bool {
+        if let Ok(i) = self.find(id) {
+            if let ValueSource::CommandLine = self.hits[i].source { return true; }
+        }
+        false
+    }
+
+    pub fn contains_id<const N: usize>(&self, id: &[u8; N]) -> bool {
+        match self.find(&Text::from(id)) { Ok(_) => true, Err(_) => false }
+    }
+
+    pub fn get_one<const N: usize>(&self, id: &[u8; N]) -> Result<&Value, Missing> {
+        match self.find(&Text::from(id)) {
+            Ok(i) => Ok(&self.hits[i].value),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn get_many<const N: usize>(&self, id: &[u8; N]) -> Values<'_> {
+        Values { matches: self, key: Text::from(id), index: 0 }
+    }
+
+    pub fn get_flag<const N: usize>(&self, id: &[u8; N]) -> bool {
+        match self.get_one(id) { Ok(Value::Bool(v)) => *v, _ => false }
+    }
+
+    pub fn get_count<const N: usize>(&self, id: &[u8; N]) -> u32 {
+        match self.get_one(id) { Ok(Value::U32(v)) => *v, _ => 0 }
+    }
+
+    pub fn index_of<const N: usize>(&self, id: &[u8; N]) -> Result<usize, Missing> {
+        if let Ok(i) = self.find(&Text::from(id)) {
+            if let ValueSource::CommandLine = self.hits[i].source { return Ok(self.hits[i].offset); }
+        }
+        Err(Missing {})
+    }
+
+    pub fn value_source<const N: usize>(&self, id: &[u8; N]) -> Result<ValueSource, Missing> {
+        match self.find(&Text::from(id)) {
+            Ok(i) => Ok(self.hits[i].source),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn insert(&mut self, spec: &Spec, arg: &Arg, offset: usize, value: Value, source: ValueSource) -> Result<(), Error> {
+        if self.len >= 24 { return Err(spec.error(ErrorKind::TooManyValues, offset, arg.id)); }
+        self.hits[self.len] = Hit { id: arg.id, value, source, offset };
+        self.len += 1;
+        Ok(())
+    }
+
+    pub(crate) fn flag(&mut self, spec: &Spec, arg: &Arg, offset: usize) -> Result<(), Error> {
+        if let Ok(i) = self.find(&arg.id) {
+            if let ArgAction::Count = arg.action {
+                if let Value::U32(count) = self.hits[i].value {
+                    if count == 4294967295 { return Err(spec.error(ErrorKind::TooManyValues, offset, arg.id)); }
+                    self.hits[i].value = Value::U32(count + 1);
+                    return Ok(());
+                }
+            }
+            return Err(spec.error(ErrorKind::ArgumentConflict, offset, arg.id));
+        }
+        let value = match arg.action {
+            ArgAction::SetTrue => Value::Bool(true),
+            ArgAction::SetFalse => Value::Bool(false),
+            ArgAction::Count => Value::U32(1),
+            _ => return Err(spec.error(ErrorKind::MissingValue, offset, arg.id)),
+        };
+        self.insert(spec, arg, offset, value, ValueSource::CommandLine)
+    }
+
+    pub(crate) fn values<const N: usize>(
+        &mut self, spec: &Spec, arg: &Arg, input: &[u8; N], word: &Word, source: ValueSource
+    ) -> Result<(), Error> {
+        if let ArgAction::Set = arg.action {
+            if self.explicit(&arg.id) {
+                return Err(spec.error(ErrorKind::ArgumentConflict, word.start, arg.id));
+            }
+        }
+        let mut start = word.start;
+        loop {
+            let mut end = start;
+            while end < word.end && (arg.delimiter == 0 || input[end] != arg.delimiter) { end += 1; }
+            let value = match parse(spec, arg, input, start, end) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            if let Err(e) = self.insert(spec, arg, start, value, source) { return Err(e); }
+            if end == word.end { return Ok(()); }
+            start = end + 1;
+        }
+    }
+
+    pub(crate) fn finish(&mut self, spec: &Spec, end: usize) -> Result<(), Error> {
+        let mut i = 0usize;
+        while i < spec.len {
+            let arg = &spec.args[i];
+            if let Ok(index) = self.find(&arg.id) {
+                let offset = self.hits[index].offset;
+                if arg.conflict.len != 0 && self.explicit(&arg.conflict) {
+                    return Err(spec.error(ErrorKind::ArgumentConflict, offset, arg.id));
+                }
+                if arg.dependency.len != 0 && !self.explicit(&arg.dependency) {
+                    return Err(spec.error(ErrorKind::MissingRequiredArgument, offset, arg.dependency));
+                }
+            } else if arg.required {
+                return Err(spec.error(ErrorKind::MissingRequiredArgument, end, arg.id));
+            } else if arg.has_default {
+                let word = Word { start: 0, end: arg.default.len };
+                if let Err(e) = self.values(spec, arg, &arg.default.bytes, &word, ValueSource::DefaultValue) {
+                    return Err(spec.error(ErrorKind::InvalidDefinition, e.offset, arg.id));
+                }
+            } else {
+                let default = match arg.action {
+                    ArgAction::SetTrue => Value::Bool(false),
+                    ArgAction::SetFalse => Value::Bool(true),
+                    ArgAction::Count => Value::U32(0),
+                    _ => { i += 1; continue; },
+                };
+                if let Err(e) = self.insert(spec, arg, end, default, ValueSource::DefaultValue) { return Err(e); }
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+}
+
+/// Validate even defaults that are overridden on this invocation.
+pub(crate) fn validate_default(spec: &Spec, arg: &Arg) -> Result<(), Error> {
+    let mut check = Matches::new();
+    let word = Word { start: 0, end: arg.default.len };
+    match check.values(spec, arg, &arg.default.bytes, &word, ValueSource::DefaultValue) {
+        Ok(()) => Ok(()),
+        Err(e) => Err(spec.error(ErrorKind::InvalidDefinition, e.offset, arg.id)),
+    }
+}
+
+#[total]
+fn fits(value: u32, digit: u32) -> bool
+    requires { digit ≤ 9 }
+    ensures { result ≡ true ↔ value * 10 + digit ≤ 4294967295 }
+{
+    value <= (4294967295 - digit) / 10
+}
+
+fn parse<const N: usize>(
+    spec: &Spec, arg: &Arg, input: &[u8; N], start: usize, end: usize
+) -> Result<Value, Error> {
+    if let ValueParser::U32 { min, max } = arg.parser {
+        if start == end { return Err(spec.error(ErrorKind::InvalidValue, start, arg.id)); }
+        let mut value = 0u32;
+        let mut i = start;
+        while i < end {
+            let b = input[i];
+            if b < b'0' || b > b'9' { return Err(spec.error(ErrorKind::InvalidValue, i, arg.id)); }
+            let digit = (b - b'0') as u32;
+            if !fits(value, digit) { return Err(spec.error(ErrorKind::ValueValidation, i, arg.id)); }
+            value = value * 10 + digit;
+            i += 1;
+        }
+        if value < min || value > max { return Err(spec.error(ErrorKind::ValueValidation, start, arg.id)); }
+        return Ok(Value::U32(value));
+    }
+    if end - start > 48 { return Err(spec.error(ErrorKind::TooLong, start, arg.id)); }
+    let text = Text::read(input, start, end);
+    match &arg.parser {
+        ValueParser::String => Ok(Value::Text(text)),
+        ValueParser::Bool => {
+            if text.is(b"true") || text.is(b"1") { return Ok(Value::Bool(true)); }
+            if text.is(b"false") || text.is(b"0") { return Ok(Value::Bool(false)); }
+            Err(spec.error(ErrorKind::InvalidValue, start, arg.id))
+        },
+        ValueParser::OneOf(choices) => {
+            let mut i = 0usize;
+            while i < choices.len {
+                let mut j = i;
+                while j < choices.len && choices.bytes[j] != b',' { j += 1; }
+                if text.matches(&choices.bytes, &Word { start: i, end: j }) { return Ok(Value::Text(text)); }
+                i = j + 1;
+            }
+            Err(spec.error(ErrorKind::InvalidValue, start, arg.id))
+        },
+        _ => Err(spec.error(ErrorKind::InvalidDefinition, start, arg.id)),
+    }
+}

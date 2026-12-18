@@ -1,0 +1,23 @@
+//! Parsing never exits the process. Help and version requests are outcomes
+//! that the caller may render to a buffer of its choice.
+use crate::builder::Text;
+
+#[derive(Copy, Drop)]
+pub enum ErrorKind {
+    InvalidDefinition, InvalidLength, UnknownCommand, UnknownArgument,
+    InvalidSubcommand, MissingSubcommand, MissingRequiredArgument,
+    MissingValue, InvalidValue, ValueValidation, ArgumentConflict,
+    TooManyValues, TooLong, DisplayHelp, DisplayVersion, BufferTooSmall,
+}
+
+#[derive(Copy, Drop)]
+pub struct Error {
+    pub kind: ErrorKind,
+    pub offset: usize,
+    pub argument: Text,
+    pub command: Text,
+}
+
+impl Error {
+    pub fn kind(&self) -> ErrorKind { self.kind }
+}

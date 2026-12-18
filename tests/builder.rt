@@ -1,0 +1,171 @@
+use rally::{Arg, ArgAction, Value, ValueParser, ValueSource};
+use rally::builder::Command;
+use rally::error::{Error, ErrorKind};
+
+fn app() -> Command {
+    Command::new(b"app").about(b"Manage a server").version(b"1.2")
+        .arg(Arg::new(b"verbose").short(b'v').long(b"verbose").action(ArgAction::Count))
+        .arg(Arg::new(b"quiet").short(b'q').action(ArgAction::SetTrue).conflicts_with(b"verbose"))
+        .arg(Arg::new(b"color").long(b"no-color").action(ArgAction::SetFalse))
+        .arg(Arg::new(b"port").short(b'p').long(b"port").value_name(b"NUM")
+            .value_parser(ValueParser::range(1, 65535)).default_value(b"80").help(b"Listen port"))
+        .arg(Arg::new(b"format").long(b"format").value_parser(ValueParser::one_of(b"text,json")))
+        .arg(Arg::new(b"tag").short(b't').long(b"tag").action(ArgAction::Append).value_delimiter(b','))
+        .arg(Arg::new(b"cache").long(b"cache").value_parser(ValueParser::Bool).requires_arg(b"format"))
+        .arg(Arg::new(b"path").action(ArgAction::Append))
+}
+
+fn options(spec: &Command) -> u8 {
+    let m = match spec.try_get_matches_from(b"app -vvp8080 --no-color --format=json --cache 1 -ta,b --tag c -- -x") {
+        Ok(m) => m, Err(_) => return 30,
+    };
+    if m.get_flag(b"color") || m.get_flag(b"quiet") || !m.get_flag(b"cache") { return 31; }
+    if m.get_count(b"verbose") != 2 { return 32; }
+    match m.get_one(b"port") { Ok(Value::U32(8080)) => {}, _ => return 33 }
+    match m.index_of(b"port") { Ok(8) => {}, _ => return 34 }
+    match m.get_one(b"path") { Ok(Value::Text(t)) => if !t.is(b"-x") { return 35; }, _ => return 36 }
+    match m.value_source(b"port") { Ok(ValueSource::CommandLine) => {}, _ => return 37 }
+    let mut tags = m.get_many(b"tag");
+    match tags.next() { Ok(Value::Text(t)) => if !t.is(b"a") { return 38; }, _ => return 39 }
+    match tags.next() { Ok(Value::Text(t)) => if !t.is(b"b") { return 40; }, _ => return 41 }
+    match tags.next() { Ok(Value::Text(t)) => if !t.is(b"c") { return 42; }, _ => return 43 }
+    if let Ok(_) = tags.next() { return 44; }
+    let defaults = match spec.try_get_matches_from_prefix(b"app -vTRAILER", 3) {
+        Ok(m) => m, Err(_) => return 45,
+    };
+    if !defaults.get_flag(b"color") || defaults.get_count(b"verbose") != 0 { return 46; }
+    if defaults.contains_id(b"tag") || !defaults.contains_id(b"port") { return 47; }
+    match defaults.get_one(b"port") { Ok(Value::U32(80)) => {}, _ => return 48 }
+    match defaults.value_source(b"port") { Ok(ValueSource::DefaultValue) => {}, _ => return 49 }
+    if let Ok(_) = defaults.index_of(b"port") { return 50; }
+    let raw = match spec.try_get_matches_from_argv(b"app\0a b\0\0", 9) {
+        Ok(m) => m, Err(_) => return 51,
+    };
+    let mut paths = raw.get_many(b"path");
+    match paths.next() { Ok(Value::Text(t)) => if !t.is(b"a b") { return 52; }, _ => return 53 }
+    match paths.next() { Ok(Value::Text(t)) => if t.len() != 0 { return 54; }, _ => return 55 }
+    0
+}
+
+fn errors(spec: &Command) -> u8 {
+    match spec.try_get_matches_from(b"app -z") {
+        Err(Error { kind: ErrorKind::UnknownArgument, offset: 5, .. }) => {}, _ => return 56,
+    }
+    match spec.try_get_matches_from(b"app --port 3x") {
+        Err(Error { kind: ErrorKind::InvalidValue, offset: 12, .. }) => {}, _ => return 57,
+    }
+    match spec.try_get_matches_from(b"app -p4294967296") {
+        Err(Error { kind: ErrorKind::ValueValidation, offset: 15, .. }) => {}, _ => return 58,
+    }
+    match spec.try_get_matches_from(b"app --port=65536") {
+        Err(Error { kind: ErrorKind::ValueValidation, offset: 11, .. }) => {}, _ => return 59,
+    }
+    match spec.try_get_matches_from(b"app -qv") {
+        Err(Error { kind: ErrorKind::ArgumentConflict, .. }) => {}, _ => return 60,
+    }
+    match spec.try_get_matches_from(b"app --cache true") {
+        Err(e) => if !e.argument.is(b"format") { return 61; }, _ => return 62,
+    }
+    match spec.try_get_matches_from(b"app --format=yaml") {
+        Err(Error { kind: ErrorKind::InvalidValue, .. }) => {}, _ => return 63,
+    }
+    match spec.try_get_matches_from(b"app -p 3 -p4") {
+        Err(Error { kind: ErrorKind::ArgumentConflict, .. }) => {}, _ => return 64,
+    }
+    match spec.try_get_matches_from(b"app -p --verbose") {
+        Err(Error { kind: ErrorKind::MissingValue, .. }) => {}, _ => return 65,
+    }
+    match spec.try_get_matches_from(b"app --verbose=yes") {
+        Err(Error { kind: ErrorKind::TooManyValues, .. }) => {}, _ => return 66,
+    }
+    match spec.try_get_matches_from(b"app --help") {
+        Err(Error { kind: ErrorKind::DisplayHelp, .. }) => {}, _ => return 67,
+    }
+    match spec.try_get_matches_from(b"app -V") {
+        Err(Error { kind: ErrorKind::DisplayVersion, .. }) => {}, _ => return 68,
+    }
+    match spec.try_get_matches_from(b"app a b c d e f g h i j k l m n o p q r s t u v w x y") {
+        Err(Error { kind: ErrorKind::TooManyValues, .. }) => {}, _ => return 69,
+    }
+    0
+}
+
+fn child() -> u8 {
+    let spec = Command::new(b"tool").subcommand_required(true)
+        .arg(Arg::new(b"all").short(b'a').action(ArgAction::SetTrue))
+        .subcommand(Command::new(b"get").about(b"Look up a key")
+            .arg(Arg::new(b"key").required(true))
+            .arg(Arg::new(b"all").short(b'a').action(ArgAction::SetTrue)))
+        .subcommand(Command::new(b"ls"));
+    let m = match spec.try_get_matches_from(b"tool -a get key1") { Ok(m) => m, Err(_) => return 70 };
+    if !m.get_flag(b"all") { return 71; }
+    let sub = match m.subcommand_matches(b"get") { Ok(s) => s, Err(_) => return 72 };
+    if sub.get_flag(b"all") { return 73; }
+    match sub.get_one(b"key") { Ok(Value::Text(t)) => if !t.is(b"key1") { return 74; }, _ => return 75 }
+    if let Ok(_) = m.subcommand_matches(b"ls") { return 76; }
+    match spec.try_get_matches_from(b"tool get") {
+        Err(e) => if !e.command.is(b"get") || !e.argument.is(b"key") { return 77; }, _ => return 78,
+    }
+    match spec.try_get_matches_from(b"tool") {
+        Err(Error { kind: ErrorKind::MissingSubcommand, .. }) => {}, _ => return 79,
+    }
+    match spec.try_get_matches_from(b"tool remove") {
+        Err(Error { kind: ErrorKind::InvalidSubcommand, .. }) => {}, _ => return 80,
+    }
+    let mut output = [0u8; 128];
+    if let Err(_) = spec.render_subcommand_help(b"get", &mut output) { return 81; }
+    0
+}
+
+fn definitions(spec: &Command) -> u8 {
+    let mut output = [17u8; 64];
+    match spec.render_help(&mut output) {
+        Err(Error { kind: ErrorKind::BufferTooSmall, .. }) => {}, _ => return 82,
+    }
+    if output[0] != 17 { return 83; }
+    let size = match spec.render_version(&mut output) { Ok(n) => n, _ => return 84 };
+    if !crate::equals(&output, size, b"app 1.2\n") { return 85; }
+    let mut help = [0u8; 640];
+    if let Err(_) = spec.render_help(&mut help) { return 86; }
+    let simple = Command::new(b"add").arg(Arg::new(b"name").required(true));
+    let size = match simple.render_usage(&mut output) { Ok(n) => n, _ => return 87 };
+    if !crate::equals(&output, size, b"Usage: add <name>\n") { return 88; }
+    let duplicate = Command::new(b"dupe")
+        .arg(Arg::new(b"a").long(b"test")).arg(Arg::new(b"b").long(b"test"));
+    if let Ok(()) = duplicate.validate() { return 89; }
+    let invalid = Command::new(b"oops").arg(Arg::new(b"foo").requires_arg(b"missing"));
+    if let Ok(()) = invalid.validate() { return 90; }
+    let bad_default = Command::new(b"oops").arg(Arg::new(b"x").long(b"num")
+        .value_parser(ValueParser::range(1, 9)).default_value(b"10"));
+    if let Ok(()) = bad_default.validate() { return 91; }
+    let mut crowded = Command::new(b"oops");
+    let mut i = 0u8;
+    while i < 9 {
+        crowded = crowded.arg(Arg::new(&[b'a' + i]));
+        i += 1;
+    }
+    if let Ok(()) = crowded.validate() { return 92; }
+    let mut long = [b'z'; 53];
+    long[0] = b'a';
+    long[1] = b'p';
+    long[2] = b'p';
+    long[3] = b' ';
+    match spec.try_get_matches_from(&long) {
+        Err(Error { kind: ErrorKind::TooLong, .. }) => {}, _ => return 93,
+    }
+    match spec.try_get_matches_from_argv(b"app", 4) {
+        Err(Error { kind: ErrorKind::InvalidLength, .. }) => {}, _ => return 94,
+    }
+    0
+}
+
+pub fn run() -> u8 {
+    let command = app();
+    let parsed = options(&command);
+    if parsed != 0 { return parsed; }
+    let failed = errors(&command);
+    if failed != 0 { return failed; }
+    let nested = child();
+    if nested != 0 { return nested; }
+    definitions(&command)
+}
