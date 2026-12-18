@@ -85,12 +85,12 @@ impl<'a, const N: usize> Input<'a, N> {
         Ok(())
     }
 
-    fn parse<const M: usize>(&mut self, command: &Command, env: &[u8; M], env_len: usize)
+    fn parse<const M: usize>(&mut self, command: &Command, env: &[u8; M], env_len: usize, native: bool)
         -> Result<ArgMatches, Error> {
         if env_len > M { return Err(command.root.error(ErrorKind::InvalidLength, env_len, Text::empty())); }
         if let Err(e) = command.validate() { return Err(e); }
         let first = self.word();
-        if !command.root.name.matches(self.bytes, &first) {
+        if !native && !command.root.name.matches(self.bytes, &first) {
             return Err(command.root.error(ErrorKind::UnknownCommand, first.start, Text::empty()));
         }
         let mut id = 0usize;
@@ -146,7 +146,9 @@ impl<'a, const N: usize> Input<'a, N> {
         while level <= result.depth {
             let spec = command.node(path[level]);
             let hits = &mut result.levels[level];
-            if let Err(e) = hits.apply_env(spec, env, env_len) { return Err(e); }
+            if native {
+                if let Err(e) = hits.apply_process_env(spec) { return Err(e); }
+            } else if let Err(e) = hits.apply_env(spec, env, env_len) { return Err(e); }
             if let Err(e) = hits.finish(spec, self.len) { return Err(e); }
             if level == result.depth && spec.required {
                 return Err(spec.error(ErrorKind::MissingSubcommand, self.len, Text::empty()));
@@ -158,6 +160,21 @@ impl<'a, const N: usize> Input<'a, N> {
 }
 
 impl Command {
+    /// Read argv and the configured environment variables from the loader.
+    /// The executable's actual path need not equal the display name.
+    pub fn try_get_matches(&self) -> Result<ArgMatches, Error> {
+        let args = core::process::arguments();
+        let len = args.len();
+        if len == 0 || len > 16384 || args.byte(len - 1) != 0 {
+            return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty()));
+        }
+        let mut bytes = [0u8; 16384];
+        let mut i = 0usize;
+        while i < len { bytes[i] = args.byte(i); i += 1; }
+        let mut input = Input { bytes: &bytes, len, cursor: 0, nul: true };
+        input.parse(self, b"", 0, true)
+    }
+
     pub fn try_get_matches_from_with_env<const N: usize, const M: usize>(
         &self, bytes: &[u8; N], env: &[u8; M],
     ) -> Result<ArgMatches, Error> {
@@ -169,7 +186,7 @@ impl Command {
     ) -> Result<ArgMatches, Error> {
         if len > N { return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty())); }
         let mut input = Input { bytes, len, cursor: 0, nul: false };
-        input.parse(self, env, env_len)
+        input.parse(self, env, env_len, false)
     }
 
     pub fn try_get_matches_from_argv_with_env<const N: usize, const M: usize>(
@@ -177,7 +194,7 @@ impl Command {
     ) -> Result<ArgMatches, Error> {
         if len > N { return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty())); }
         let mut input = Input { bytes, len, cursor: 0, nul: true };
-        input.parse(self, env, env_len)
+        input.parse(self, env, env_len, false)
     }
 
     pub fn try_get_matches_from<const N: usize>(&self, bytes: &[u8; N]) -> Result<ArgMatches, Error> {
@@ -189,7 +206,7 @@ impl Command {
     ) -> Result<ArgMatches, Error> {
         if len > N { return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty())); }
         let mut input = Input { bytes, len, cursor: 0, nul: false };
-        input.parse(self, b"", 0)
+        input.parse(self, b"", 0, false)
     }
 
     pub fn try_get_matches_from_argv<const N: usize>(
@@ -197,6 +214,6 @@ impl Command {
     ) -> Result<ArgMatches, Error> {
         if len > N { return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty())); }
         let mut input = Input { bytes, len, cursor: 0, nul: true };
-        input.parse(self, b"", 0)
+        input.parse(self, b"", 0, false)
     }
 }

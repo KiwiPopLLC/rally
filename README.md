@@ -59,8 +59,7 @@ A command tree holds the root plus eight subcommands in any arrangement.
 Each command holds up to eight arguments and 24 values including defaults. Each definition string
 or text value holds 48 bytes. A single argument can have one conflict
 and one dependency. Over-limit definitions fail validation. The builder
-has no shell expansion, direct OS argument or environment access,
-completion scripts or unbounded nesting. The
+has no shell expansion, completion scripts or unbounded nesting. The
 [builder tests](tests/builder.rt) cover both input modes and the limits.
 
 ## Nested commands
@@ -85,10 +84,42 @@ shows all parent names and the list of commands includes only direct
 children. See the [nested tests](tests/nested.rt) for repeated names,
 NUL-separated arguments, help buffers and the eight-command bound.
 
+## Process arguments
+
+Use `Command::try_get_matches()` to read the process arguments and
+`Parser::try_parse()` for a typed result. Both return errors to the caller
+without printing or exiting. The executable path in `argv[0]` is skipped.
+The configured command name is used for diagnostics. Options and values
+are already separated, so spaces and empty arguments are preserved.
+
+```rattle
+use rally::Parser;
+
+#[derive(rally::Parser)]
+struct Listen { port: u16, verbose: bool }
+
+fn main() -> u8 {
+    match Listen::try_parse() {
+        Ok(options) => if options.port > 0 { 0 } else { 1 },
+        Err(_) => 2,
+    }
+}
+```
+
+These entry points read the immutable startup strings through the
+`core::process` module in the standalone and Rokio bootstraps. Argument
+storage holds 16,384 bytes including the executable path and NULs. Each
+selected variable can contribute up to 4,096 input bytes before typed
+validation. Byte offsets refer to the original argument or environment
+block. Use the explicit-input methods for deterministic tests or to
+supply your own environment policy.
+
 ## Environment values
 
-Set `Arg::env(b"PORT")` to bind an argument to a variable. Pass only
-the environment values the application wants the command to see.
+Set `Arg::env(b"PORT")` to bind an argument to a variable. Native parsing
+copies values only for configured options on the selected command path
+when the command line supplied no value. Explicit parsing accepts a
+caller-selected environment block.
 
 ```rattle
 use rally::{Arg, ValueParser};
@@ -105,7 +136,7 @@ let result = cmd.try_get_matches_from_with_env(b"serve", b"PORT=8080\0");
 - Use `try_get_matches_from_prefix_with_env` or
   `try_get_matches_from_argv_with_env` for checked input lengths. Both take
   the argument buffer, its length, the environment buffer and its length.
-  Ordinary parse methods use an empty environment.
+  Explicit-input methods without `with_env` use an empty environment.
 - Explicit command-line inputs override environment values, which override
   defaults. `ValueSource::EnvVariable` distinguishes the middle case.
   `index_of` reports command-line indices only. Environment validation
@@ -232,3 +263,19 @@ From the repository root, invoke the compiler as
 Linux or `qemu-x86_64 -cpu max ./test-app` on ARM Linux. A zero exit
 status means the tests passed. Stage 0 does not verify source contracts
 or borrowing. Use trusted local fixtures only.
+
+For the [process test](tests/process.rt), build [crates-process](crates-process)
+in a fresh work directory. Set `RALLY_LABEL` to `dog=kiwi` and
+`RALLY_DEBUG` to `true`. Run with these additional inputs. An empty
+argument is a separate argument of length zero.
+
+| RALLY_PORT | Arguments | Expected exit |
+| --- | --- | --- |
+| `8080` | One argument containing `two words` | 0 |
+| `ignored` | `--port`, `42`, an empty argument | 0 |
+| Unset | `file` | 10 |
+| `bogus` | `file` | 11 |
+| `65536` | `file` | 12 |
+| `bad` | `--help` | 13 |
+| Unset | One 17,000-byte argument | 14 |
+| 5,000 zero digits | `file` | 15 |
