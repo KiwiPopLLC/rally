@@ -85,7 +85,9 @@ impl<'a, const N: usize> Input<'a, N> {
         Ok(())
     }
 
-    fn parse(&mut self, command: &Command) -> Result<ArgMatches, Error> {
+    fn parse<const M: usize>(&mut self, command: &Command, env: &[u8; M], env_len: usize)
+        -> Result<ArgMatches, Error> {
+        if env_len > M { return Err(command.root.error(ErrorKind::InvalidLength, env_len, Text::empty())); }
         if let Err(e) = command.validate() { return Err(e); }
         let first = self.word();
         if !command.root.name.matches(self.bytes, &first) {
@@ -138,8 +140,10 @@ impl<'a, const N: usize> Input<'a, N> {
                 }
             }
         }
+        if let Err(e) = result.root.apply_env(&command.root, env, env_len) { return Err(e); }
         if let Err(e) = result.root.finish(&command.root, self.len) { return Err(e); }
         if result.name.len > 0 {
+            if let Err(e) = result.child.apply_env(spec, env, env_len) { return Err(e); }
             if let Err(e) = result.child.finish(spec, self.len) { return Err(e); }
         } else if command.required {
             return Err(spec.error(ErrorKind::MissingSubcommand, self.len, Text::empty()));
@@ -149,6 +153,28 @@ impl<'a, const N: usize> Input<'a, N> {
 }
 
 impl Command {
+    pub fn try_get_matches_from_with_env<const N: usize, const M: usize>(
+        &self, bytes: &[u8; N], env: &[u8; M],
+    ) -> Result<ArgMatches, Error> {
+        self.try_get_matches_from_prefix_with_env(bytes, N, env, M)
+    }
+
+    pub fn try_get_matches_from_prefix_with_env<const N: usize, const M: usize>(
+        &self, bytes: &[u8; N], len: usize, env: &[u8; M], env_len: usize,
+    ) -> Result<ArgMatches, Error> {
+        if len > N { return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty())); }
+        let mut input = Input { bytes, len, cursor: 0, nul: false };
+        input.parse(self, env, env_len)
+    }
+
+    pub fn try_get_matches_from_argv_with_env<const N: usize, const M: usize>(
+        &self, bytes: &[u8; N], len: usize, env: &[u8; M], env_len: usize,
+    ) -> Result<ArgMatches, Error> {
+        if len > N { return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty())); }
+        let mut input = Input { bytes, len, cursor: 0, nul: true };
+        input.parse(self, env, env_len)
+    }
+
     pub fn try_get_matches_from<const N: usize>(&self, bytes: &[u8; N]) -> Result<ArgMatches, Error> {
         self.try_get_matches_from_prefix(bytes, N)
     }
@@ -158,7 +184,7 @@ impl Command {
     ) -> Result<ArgMatches, Error> {
         if len > N { return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty())); }
         let mut input = Input { bytes, len, cursor: 0, nul: false };
-        input.parse(self)
+        input.parse(self, b"", 0)
     }
 
     pub fn try_get_matches_from_argv<const N: usize>(
@@ -166,6 +192,6 @@ impl Command {
     ) -> Result<ArgMatches, Error> {
         if len > N { return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty())); }
         let mut input = Input { bytes, len, cursor: 0, nul: true };
-        input.parse(self)
+        input.parse(self, b"", 0)
     }
 }

@@ -8,7 +8,7 @@ and a small typed parser for server configuration.
 Import `rally::builder::Command` for the general builder. The original
 `rally::Command` still provides the typed server parser.
 
-```rust
+```rattle
 use rally::{Arg, ArgAction, Value, ValueParser};
 use rally::builder::Command;
 
@@ -62,6 +62,36 @@ has no shell expansion, direct OS argument or environment access,
 completion scripts or unbounded nesting. The
 [builder tests](tests/builder.rt) cover both input modes and the limits.
 
+## Environment values
+
+Set `Arg::env(b"PORT")` to bind an argument to a variable. Pass only
+the environment values the application wants the command to see.
+
+```rattle
+use rally::{Arg, ValueParser};
+use rally::builder::Command;
+
+let cmd = Command::new(b"serve").arg(Arg::new(b"port").long(b"port")
+    .env(b"PORT").value_parser(ValueParser::range(1, 65535)).default_value(b"80"));
+let result = cmd.try_get_matches_from_with_env(b"serve", b"PORT=8080\0");
+```
+
+- Pass a NUL-separated block of `NAME=value` entries. The final NUL
+  is optional. The last matching name wins. Lookup is case-sensitive.
+  Values may contain spaces or additional equals signs.
+- Use `try_get_matches_from_prefix_with_env` or
+  `try_get_matches_from_argv_with_env` for checked input lengths. Both take
+  the argument buffer, its length, the environment buffer and its length.
+  Ordinary parse methods use an empty environment.
+- Explicit command-line inputs override environment values, which override
+  defaults. `ValueSource::EnvVariable` distinguishes the middle case.
+  `index_of` reports command-line indices only. Environment validation
+  errors use byte offsets into the environment block.
+- Environment values count toward requirements and conflicts. Value
+  parsers and append delimiters still apply. Boolean actions parse
+  `true`, `false`, `1` and `0`. Count actions accept decimal `u32` values.
+  See the [environment tests](tests/environment.rt).
+
 ## Deriving typed commands
 
 Import `rally::Parser` for `try_parse_from`, `try_parse_from_argv` and
@@ -70,7 +100,7 @@ manual API. Both struct names and field IDs become lower-case words
 separated by dashes. A boolean becomes a switch. Text, unsigned integers
 (`u8`, `u16`, `u32`) and derived value enums become required long options.
 
-```rust
+```rattle
 use rally::Parser;
 
 #[derive(Drop, rally::ValueEnum)]
@@ -122,7 +152,7 @@ verbosity flag into a typed [Rattle](https://github.com/anthropics/rattle)
 value. One borrowed definition supplies the command name, option spellings
 and inclusive port range to both the parser and the help generator.
 
-```rust
+```rattle
 use rally::serve;
 
 fn main() -> u8 {

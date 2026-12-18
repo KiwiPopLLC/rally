@@ -153,6 +153,7 @@ pub struct Arg {
     pub(crate) required: bool,
     pub(crate) conflict: Text,
     pub(crate) dependency: Text,
+    pub(crate) env: Text,
     pub(crate) default: Text,
     pub(crate) has_default: bool,
     pub(crate) delimiter: u8,
@@ -168,7 +169,7 @@ impl Arg {
         Arg {
             id: name, long: Text::empty(), short: 0, action: ArgAction::Set,
             parser: ValueParser::String, required: false, conflict: Text::empty(),
-            dependency: Text::empty(), default: Text::empty(), has_default: false,
+            dependency: Text::empty(), env: Text::empty(), default: Text::empty(), has_default: false,
             delimiter: 0, allow_hyphens: false, value_name: name, help: Text::empty(), valid: true,
         }
     }
@@ -206,6 +207,13 @@ impl Arg {
     pub fn value_delimiter(mut self, delimiter: u8) -> Arg {
         if delimiter == 0 { self.valid = false; }
         self.delimiter = delimiter;
+        self
+    }
+
+    /// Use this variable from the invocation's explicit environment block.
+    pub fn env<const N: usize>(mut self, name: &[u8; N]) -> Arg {
+        self.env = Text::from(name);
+        if !self.env.label() { self.valid = false; }
         self
     }
 

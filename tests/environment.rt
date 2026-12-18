@@ -1,0 +1,63 @@
+use rally::{Arg, ArgAction, Value, ValueParser, ValueSource};
+use rally::builder::Command;
+use rally::error::{Error, ErrorKind};
+
+pub fn run() -> u8 {
+    let command = Command::new(b"run")
+        .arg(Arg::new(b"port").long(b"port").env(b"PORT")
+            .value_parser(ValueParser::range(1, 65535)).default_value(b"80"))
+        .arg(Arg::new(b"verbose").short(b'v').env(b"VERBOSE").action(ArgAction::Count))
+        .arg(Arg::new(b"quiet").short(b'q').env(b"QUIET").action(ArgAction::SetTrue))
+        .arg(Arg::new(b"tags").long(b"tag").env(b"TAGS")
+            .action(ArgAction::Append).value_delimiter(b','))
+        .subcommand(Command::new(b"serve")
+            .arg(Arg::new(b"id").long(b"id").env(b"ID").required(true)));
+    let env = b"PORT=1\0PORT=8080\0ID=two words=one\0VERBOSE=4\0QUIET=true\0TAGS=one,two";
+    let m = match command.try_get_matches_from_with_env(b"run serve", env) {
+        Ok(m) => m, Err(_) => return 151,
+    };
+    match m.value_source(b"port") { Ok(ValueSource::EnvVariable) => {}, _ => return 152 }
+    if let Ok(_) = m.index_of(b"port") { return 153; }
+    match m.get_one(b"port") { Ok(Value::U32(8080)) => {}, _ => return 154 }
+    if !m.get_flag(b"quiet") || m.get_count(b"verbose") != 4 { return 155; }
+    let mut values = m.get_many(b"tags");
+    match values.next() { Ok(Value::Text(t)) => if !t.is(b"one") { return 156; }, _ => return 157 }
+    match values.next() { Ok(Value::Text(t)) => if !t.is(b"two") { return 158; }, _ => return 159 }
+    let child = match m.subcommand_matches(b"serve") { Ok(m) => m, _ => return 160 };
+    match child.get_one(b"id") {
+        Ok(Value::Text(t)) => if !t.is(b"two words=one") { return 161; }, _ => return 162,
+    }
+    let m = match command.try_get_matches_from_with_env(b"run -v --port=88 --tag=x", b"PORT=no\0VERBOSE=bad\0TAGS=a,b") {
+        Ok(m) => m, _ => return 163,
+    };
+    match m.value_source(b"port") { Ok(ValueSource::CommandLine) => {}, _ => return 164 }
+    match m.get_one(b"port") { Ok(Value::U32(88)) => {}, _ => return 165 }
+    let mut tags = m.get_many(b"tags");
+    match tags.next() { Ok(Value::Text(t)) => if !t.is(b"x") { return 166; }, _ => return 167 }
+    if let Ok(_) = tags.next() { return 168; }
+    if m.get_count(b"verbose") != 1 { return 169; }
+    let m = match command.try_get_matches_from(b"run") { Ok(m) => m, _ => return 170 };
+    match m.value_source(b"port") { Ok(ValueSource::DefaultValue) => {}, _ => return 171 }
+    match command.try_get_matches_from_with_env(b"run", b"PORT=3x") {
+        Err(Error { offset: 6, kind: ErrorKind::InvalidValue, .. }) => {}, _ => return 172,
+    }
+    let m = match command.try_get_matches_from_argv_with_env(b"run\0serve\0", 10, b"ID=\0PORT=bad", 4) {
+        Ok(m) => m, _ => return 173,
+    };
+    match m.subcommand_matches(b"serve") {
+        Ok(c) => match c.get_one(b"id") {
+            Ok(Value::Text(t)) => if t.len() != 0 { return 174; }, _ => return 175,
+        }
+        Err(_) => return 176,
+    }
+    if let Ok(_) = command.try_get_matches_from_prefix_with_env(b"run", 3, b"bad", 4) { return 177; }
+    let needs = Command::new(b"go")
+        .arg(Arg::new(b"key").long(b"key").env(b"KEY").requires_arg(b"user"))
+        .arg(Arg::new(b"user").long(b"user").env(b"USER"));
+    if let Err(_) = needs.try_get_matches_from_with_env(b"go --key k", b"USER=j") { return 178; }
+    match needs.try_get_matches_from_with_env(b"go", b"KEY=k") {
+        Err(Error { kind: ErrorKind::MissingRequiredArgument, .. }) => {}, _ => return 179,
+    }
+    if let Ok(_) = Command::new(b"go").arg(Arg::new(b"x").env(b"A=B")).validate() { return 180; }
+    0
+}
