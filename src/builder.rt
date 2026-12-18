@@ -58,6 +58,43 @@ impl Text {
         other.valid && self.matches(&other.bytes, &Word { start: 0, end: other.len })
     }
 
+    /// Convert a Rattle identifier into a lower-case, dash-separated label.
+    pub fn identifier(input: &[u8; 48], len: usize) -> Text {
+        let mut text = Text::empty();
+        if len > 48 { text.valid = false; return text; }
+        let mut i = 0usize;
+        while i < len {
+            let b = input[i];
+            if b == b'_' {
+                text.push(b'-');
+            } else if b >= b'A' && b <= b'Z' {
+                if i > 0 && input[i - 1] != b'_' {
+                    let previous = input[i - 1];
+                    let next_lower = i + 1 < len && input[i + 1] >= b'a' && input[i + 1] <= b'z';
+                    if next_lower || previous < b'A' || previous > b'Z' { text.push(b'-'); }
+                }
+                text.push(b + 32);
+            } else { text.push(b); }
+            i += 1;
+        }
+        text
+    }
+
+    fn push(&mut self, b: u8) {
+        if self.len >= 48 { self.valid = false; return; }
+        self.bytes[self.len] = b;
+        self.len += 1;
+    }
+
+    pub fn add_choice(&mut self, value: Text) {
+        if !value.label() { self.valid = false; return; }
+        if self.len > 0 { self.push(b','); }
+        let mut i = 0usize;
+        while i < value.len { self.push(value.bytes[i]); i += 1; }
+    }
+
+    pub fn equals(&self, other: &Text) -> bool { self.same(other) }
+
     fn label(&self) -> bool {
         if !self.valid || self.len == 0 || self.bytes[0] == b'-' { return false; }
         let mut i = 0usize;
@@ -134,6 +171,19 @@ impl Arg {
             dependency: Text::empty(), default: Text::empty(), has_default: false,
             delimiter: 0, allow_hyphens: false, value_name: name, help: Text::empty(), valid: true,
         }
+    }
+
+    pub fn from_id(id: Text) -> Arg {
+        let mut arg = Arg::new(b"");
+        arg.id = id;
+        arg.long = id;
+        arg.value_name = id;
+        arg
+    }
+
+    pub fn positional_only(mut self, yes: bool) -> Arg {
+        if yes { self.short = 0; self.long = Text::empty(); }
+        self
     }
 
     pub fn short(mut self, flag: u8) -> Arg {
@@ -323,6 +373,17 @@ impl Command {
             root: Spec::new(Text::from(name)), children: [Spec::new(Text::empty()); 3],
             len: 0, required: false,
         }
+    }
+
+    pub fn from_name(name: Text) -> Command {
+        let mut command = Command::new(b"");
+        command.root.name = name;
+        command
+    }
+
+    pub fn name<const N: usize>(mut self, name: &[u8; N]) -> Command {
+        self.root.name = Text::from(name);
+        self
     }
 
     pub fn arg(mut self, arg: Arg) -> Command {
