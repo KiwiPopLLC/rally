@@ -45,22 +45,45 @@ Parsing and rendering borrow the definition. Matches own their values.
   `Count`. Use `value_source` to distinguish explicit and default values.
   `get_many(id).next()` returns each value in order or `Err(Missing {})`.
   `index_of` returns the first explicit value's zero-based byte offset.
-- Add one level of subcommands with `subcommand`. Parent options precede
-  the subcommand. Access child matches with `subcommand_matches(name)`.
-  Each scope has independent IDs and constraints.
+- Nest commands with `subcommand`. Parent options precede the selected
+  subcommand. Each level can require a child with `subcommand_required`.
+  IDs, defaults, environment bindings and constraints belong to one scope.
+  Siblings must have distinct names. Separate parents can reuse a name.
 - Parsing returns `error::Error` with kind, command, argument and byte
   offset. Definition errors use offset zero except for invalid defaults,
   which use the offset within the default. Handle `DisplayHelp` and
   `DisplayVersion` in the caller. `render_usage`, `render_version`,
   `render_help` and `render_subcommand_help` leave short buffers unchanged.
 
-Each command holds up to eight arguments and three child commands.
-Each scope stores 24 values including defaults. Each definition string
+A command tree holds the root plus eight subcommands in any arrangement.
+Each command holds up to eight arguments and 24 values including defaults. Each definition string
 or text value holds 48 bytes. A single argument can have one conflict
 and one dependency. Over-limit definitions fail validation. The builder
 has no shell expansion, direct OS argument or environment access,
 completion scripts or unbounded nesting. The
 [builder tests](tests/builder.rt) cover both input modes and the limits.
+
+## Nested commands
+
+```rattle
+use rally::builder::Command;
+use rally::Arg;
+
+let app = Command::new(b"tool")
+    .subcommand(Command::new(b"dogs").subcommand_required(true)
+        .subcommand(Command::new(b"show").arg(Arg::new(b"id").required(true))));
+let result = app.try_get_matches_from(b"tool dogs show kiwi");
+```
+
+Use `matches.subcommand_matches(b"dogs")` for the first child or
+`matches.subcommand_matches(b"dogs show")` for its child. The path omits
+the executable. `subcommand()` still returns the immediate child and its
+values. `command_at(level)` returns the name and values at any selected
+level, from zero for the root through `depth()`. Use the same path with
+`app.render_subcommand_help(b"dogs show", &mut out)`. The usage line
+shows all parent names and the list of commands includes only direct
+children. See the [nested tests](tests/nested.rt) for repeated names,
+NUL-separated arguments, help buffers and the eight-command bound.
 
 ## Environment values
 

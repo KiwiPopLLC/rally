@@ -303,6 +303,9 @@ impl Arg {
 
 #[derive(Copy, Drop)]
 pub(crate) struct Spec {
+    // Zero is the top-level command. Node i+1 is children[i].
+    pub(crate) parent: usize,
+    pub(crate) required: bool,
     pub(crate) name: Text,
     pub(crate) version: Text,
     about: Text,
@@ -314,7 +317,7 @@ pub(crate) struct Spec {
 impl Spec {
     fn new(name: Text) -> Spec {
         Spec {
-            name, version: Text::empty(), about: Text::empty(),
+            parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
             args: [Arg::new(b""); 8], len: 0, valid: true,
         }
     }
@@ -370,16 +373,15 @@ impl Spec {
 #[derive(Drop)]
 pub struct Command {
     pub(crate) root: Spec,
-    pub(crate) children: [Spec; 3],
+    pub(crate) children: [Spec; 8],
     pub(crate) len: usize,
-    pub(crate) required: bool,
 }
 
 impl Command {
     pub fn new<const N: usize>(name: &[u8; N]) -> Command {
         Command {
-            root: Spec::new(Text::from(name)), children: [Spec::new(Text::empty()); 3],
-            len: 0, required: false,
+            root: Spec::new(Text::from(name)), children: [Spec::new(Text::empty()); 8],
+            len: 0,
         }
     }
 
@@ -412,67 +414,112 @@ impl Command {
     }
 
     pub fn subcommand(mut self, child: Command) -> Command {
-        if self.len >= 3 || child.len > 0 || child.required {
+        if child.len >= 8 - self.len {
             self.root.valid = false;
             return self;
         }
+        // Copy the subtree as one block, rebasing its parent indices.
+        // A parent always occurs before any of its descendants.
+        let offset = self.len + 1;
         self.children[self.len] = child.root;
         self.len += 1;
+        let mut i = 0usize;
+        while i < child.len {
+            let mut node = child.children[i];
+            node.parent += offset;
+            self.children[self.len] = node;
+            self.len += 1;
+            i += 1;
+        }
         self
     }
 
-    pub fn subcommand_required(mut self, yes: bool) -> Command { self.required = yes; self }
+    pub fn subcommand_required(mut self, yes: bool) -> Command { self.root.required = yes; self }
 
-    pub fn validate(&self) -> Result<(), Error> {
-        if let Err(e) = self.root.validate() { return Err(e); }
+    pub(crate) fn node(&self, id: usize) -> &Spec
+        requires { id ≤ self.len }
+    {
+        if id == 0 { &self.root } else { &self.children[id - 1] }
+    }
+
+    pub(crate) fn has_children(&self, parent: usize) -> bool {
+        let mut i = 0usize;
+        while i < self.len {
+            if self.children[i].parent == parent { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    pub(crate) fn find_child<const N: usize>(&self, parent: usize, bytes: &[u8; N], word: &Word)
+        -> usize {
         let mut i = 0usize;
         while i < self.len {
             let child = &self.children[i];
-            if let Err(e) = child.validate() { return Err(e); }
-            let mut j = 0usize;
-            while j < i {
-                if child.name.same(&self.children[j].name) {
-                    return Err(self.root.error(ErrorKind::InvalidDefinition, 0, child.name));
+            if child.parent == parent && child.name.matches(bytes, word) { return i + 1; }
+            i += 1;
+        }
+        0
+    }
+
+    pub fn validate(&self) -> Result<(), Error> {
+        let mut id = 0usize;
+        while id <= self.len {
+            let node = self.node(id);
+            if let Err(e) = node.validate() { return Err(e); }
+            if node.required && !self.has_children(id) {
+                return Err(node.error(ErrorKind::InvalidDefinition, 0, node.name));
+            }
+            let mut j = 1usize;
+            while j < id {
+                let other = self.node(j);
+                if other.parent == node.parent && node.name.same(&other.name) {
+                    return Err(self.node(node.parent).error(ErrorKind::InvalidDefinition, 0, node.name));
                 }
                 j += 1;
             }
-            i += 1;
-        }
-        if self.len == 0 && self.required {
-            return Err(self.root.error(ErrorKind::InvalidDefinition, 0, self.root.name));
+            id += 1;
         }
         Ok(())
     }
 
     pub fn render_help<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
-        self.render(&self.root, out, true, false, false)
+        self.render(0, out, true, false)
     }
 
     pub fn render_usage<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
-        self.render(&self.root, out, false, false, false)
+        self.render(0, out, false, false)
     }
 
     pub fn render_version<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
-        self.render(&self.root, out, false, false, true)
+        self.render(0, out, false, true)
     }
 
     pub fn render_subcommand_help<const N: usize, const M: usize>(
         &self, name: &[u8; M], out: &mut [u8; N]
     ) -> Result<usize, Error> {
-        let mut i = 0usize;
-        while i < self.len {
-            if self.children[i].name.is(name) {
-                return self.render(&self.children[i], out, true, true, false);
+        let mut id = 0usize;
+        let mut pos = 0usize;
+        while pos < M {
+            let word = crate::next(name, M, pos);
+            if word.start == M { break; }
+            let child = self.find_child(id, name, &word);
+            if child == 0 {
+                return Err(self.node(id).error(ErrorKind::InvalidSubcommand, word.start,
+                    Text::read(name, word.start, word.end)));
             }
-            i += 1;
+            id = child;
+            pos = word.end;
         }
-        Err(self.root.error(ErrorKind::InvalidSubcommand, 0, Text::from(name)))
+        if id == 0 { return Err(self.root.error(ErrorKind::InvalidSubcommand, 0, Text::from(name))); }
+        self.render(id, out, true, false)
     }
 
     fn render<const N: usize>(
-        &self, spec: &Spec, out: &mut [u8; N], full: bool, child: bool, version: bool
+        &self, id: usize, out: &mut [u8; N], full: bool, version: bool
     ) -> Result<usize, Error> {
         if let Err(e) = self.validate() { return Err(e); }
+        let spec = self.node(id);
         let mut line = Line { buf: [0u8; N], len: 0, full: false };
         if version {
             spec.name.write(&mut line);
@@ -481,8 +528,20 @@ impl Command {
         } else {
             if full && spec.about.len > 0 { spec.about.write(&mut line); line.byte(b'\n'); }
             line.text(b"Usage: ");
-            if child { self.root.name.write(&mut line); line.byte(b' '); }
-            spec.name.write(&mut line);
+            let mut chain = [0usize; 8];
+            let mut count = 0usize;
+            let mut current = id;
+            while current != 0 {
+                chain[count] = current;
+                count += 1;
+                current = self.node(current).parent;
+            }
+            self.root.name.write(&mut line);
+            while count > 0 {
+                count -= 1;
+                line.byte(b' ');
+                self.node(chain[count]).name.write(&mut line);
+            }
             let mut i = 0usize;
             while i < spec.len {
                 let arg = &spec.args[i];
@@ -492,8 +551,8 @@ impl Command {
                 if !arg.required { line.byte(b']'); }
                 i += 1;
             }
-            if !child && self.len > 0 {
-                if self.required { line.text(b" <COMMAND>"); } else { line.text(b" [COMMAND]"); }
+            if self.has_children(id) {
+                if spec.required { line.text(b" <COMMAND>"); } else { line.text(b" [COMMAND]"); }
             }
             line.byte(b'\n');
             if full {
@@ -506,10 +565,11 @@ impl Command {
                 }
                 line.text(b"  -h, --help  Print help\n");
                 if spec.version.len > 0 { line.text(b"  -V, --version  Print version\n"); }
-                if !child && self.len > 0 {
+                if self.has_children(id) {
                     line.text(b"Commands:\n");
                     let mut k = 0usize;
                     while k < self.len {
+                        if self.children[k].parent != id { k += 1; continue; }
                         line.text(b"  ");
                         self.children[k].name.write(&mut line);
                         line.text(b"  ");
