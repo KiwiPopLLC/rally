@@ -1,5 +1,5 @@
-//! A typed command with one required decimal port and an optional switch.
-//! The same borrowed definition drives parsing and usage generation.
+//! Reusable command builder and typed server parser. Each definition
+//! drives both argument parsing and usage generation.
 
 #[derive(Drop)]
 pub struct Command<'a, const C: usize, const P: usize, const V: usize> {
@@ -187,3 +187,11 @@ impl<const N: usize> Line<N> {
         self.byte(b'0' + (n % 10) as u8);
     }
 }
+
+pub mod builder;
+pub mod error;
+pub mod parser;
+mod input;
+
+pub use builder::{Arg, ArgAction, ValueParser, Text};
+pub use parser::{ArgMatches, Matches, Value, ValueSource, Values};
