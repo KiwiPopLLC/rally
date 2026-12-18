@@ -1,0 +1,189 @@
+//! A typed command with one required decimal port and an optional switch.
+//! The same borrowed definition drives parsing and usage generation.
+
+#[derive(Drop)]
+pub struct Command<'a, const C: usize, const P: usize, const V: usize> {
+    name: &'a [u8; C],
+    port: &'a [u8; P],
+    verbose: &'a [u8; V],
+    min: u16,
+    max: u16,
+}
+
+#[derive(Drop)]
+pub struct Serve {
+    pub port: u16,
+    pub verbose: bool,
+}
+
+/// Offsets are zero-based byte positions in the original command line.
+#[derive(Drop)]
+pub enum Error {
+    InvalidDefinition,
+    InvalidLength,
+    UnknownCommand(usize),
+    UnknownFlag(usize),
+    DuplicateFlag(usize),
+    MissingPort(usize),
+    MissingValue(usize),
+    InvalidDigit(usize),
+    PortOutOfRange(usize),
+    BufferTooSmall,
+}
+
+pub fn serve() -> Command<'static, 5, 6, 9> {
+    Command { name: b"serve", port: b"--port", verbose: b"--verbose", min: 1, max: 65535 }
+}
+
+#[total]
+fn separator(byte: u8) -> bool
+    ensures { result ≡ true ↔ (byte ≡ 32) ⊎ ((byte ≡ 9) ⊎ ((byte ≡ 10) ⊎ (byte ≡ 13))) }
+{
+    byte == b' ' || byte == b'\t' || byte == b'\n' || byte == b'\r'
+}
+
+fn label<const N: usize>(bytes: &[u8; N], flag: bool) -> bool {
+    if N == 0 { return false; }
+    if flag && (N < 3 || bytes[0] != b'-' || bytes[1] != b'-') { return false; }
+    let mut i = 0usize;
+    while i < N {
+        if bytes[i] < 33 || bytes[i] > 126 { return false; }
+        i += 1;
+    }
+    true
+}
+
+#[derive(Drop)]
+struct Word { start: usize, end: usize }
+
+fn next<const N: usize>(bytes: &[u8; N], len: usize, from: usize) -> Word {
+    let mut start = from;
+    while start < len && separator(bytes[start]) { start += 1; }
+    let mut end = start;
+    while end < len && !separator(bytes[end]) { end += 1; }
+    Word { start, end }
+}
+
+fn matches<const N: usize, const M: usize>(bytes: &[u8; N], word: &Word, token: &[u8; M]) -> bool {
+    if word.end - word.start != M { return false; }
+    let mut i = 0usize;
+    while i < M {
+        if bytes[word.start + i] != token[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
+impl<'a, const C: usize, const P: usize, const V: usize> Command<'a, C, P, V> {
+    pub fn new(
+        name: &'a [u8; C], port: &'a [u8; P], verbose: &'a [u8; V], min: u16, max: u16
+    ) -> Result<Command<'a, C, P, V>, Error> {
+        if !label(name, false) || !label(port, true) || !label(verbose, true)
+            || min > max || matches(port, &Word { start: 0, end: P }, verbose) {
+            return Err(Error::InvalidDefinition);
+        }
+        Ok(Command { name, port, verbose, min, max })
+    }
+
+    pub fn parse<const N: usize>(&self, input: &[u8; N]) -> Result<Serve, Error> {
+        self.parse_prefix(input, N)
+    }
+
+    /// Ignore trailing capacity in a caller-owned buffer.
+    pub fn parse_prefix<const N: usize>(&self, input: &[u8; N], len: usize) -> Result<Serve, Error> {
+        if len > N { return Err(Error::InvalidLength); }
+        let command = next(input, len, 0);
+        if !matches(input, &command, self.name) { return Err(Error::UnknownCommand(command.start)); }
+        let mut cursor = command.end;
+        let mut port = 0u16;
+        let mut has_port = false;
+        let mut verbose = false;
+        while cursor < len {
+            let flag = next(input, len, cursor);
+            if flag.start == len { break; }
+            cursor = flag.end;
+            if matches(input, &flag, self.verbose) {
+                if verbose { return Err(Error::DuplicateFlag(flag.start)); }
+                verbose = true;
+            } else if matches(input, &flag, self.port) {
+                if has_port { return Err(Error::DuplicateFlag(flag.start)); }
+                let value = next(input, len, cursor);
+                if value.start == len || (value.end - value.start >= 2
+                    && input[value.start] == b'-' && input[value.start + 1] == b'-') {
+                    return Err(Error::MissingValue(flag.start));
+                }
+                match self.number(input, &value) {
+                    Ok(n) => port = n,
+                    Err(e) => return Err(e),
+                }
+                has_port = true;
+                cursor = value.end;
+            } else {
+                return Err(Error::UnknownFlag(flag.start));
+            }
+        }
+        if !has_port { return Err(Error::MissingPort(len)); }
+        Ok(Serve { port, verbose })
+    }
+
+    fn number<const N: usize>(&self, input: &[u8; N], value: &Word) -> Result<u16, Error> {
+        let mut n = 0u32;
+        let mut i = value.start;
+        while i < value.end {
+            let b = input[i];
+            if b < b'0' || b > b'9' { return Err(Error::InvalidDigit(i)); }
+            // At the start of every iteration n fits in u16.
+            n = n * 10 + (b - b'0') as u32;
+            if n > self.max as u32 { return Err(Error::PortOutOfRange(value.start)); }
+            i += 1;
+        }
+        if n < self.min as u32 { return Err(Error::PortOutOfRange(value.start)); }
+        Ok(n as u16)
+    }
+
+    /// Write a usage line without a trailing NUL. Do nothing if it won't fit.
+    pub fn help<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
+        let mut line = Line { buf: [0u8; N], len: 0, full: false };
+        line.text(self.name);
+        line.byte(b' ');
+        line.text(self.port);
+        line.text(b" <");
+        line.decimal(self.min);
+        line.text(b"..");
+        line.decimal(self.max);
+        line.text(b"> [");
+        line.text(self.verbose);
+        line.text(b"]\n");
+        if line.full { return Err(Error::BufferTooSmall); }
+        let mut i = 0usize;
+        while i < line.len {
+            out[i] = line.buf[i];
+            i += 1;
+        }
+        Ok(line.len)
+    }
+}
+
+#[derive(Drop)]
+struct Line<const N: usize> { buf: [u8; N], len: usize, full: bool }
+
+impl<const N: usize> Line<N> {
+    fn byte(&mut self, b: u8) {
+        if self.len >= N { self.full = true; return; }
+        self.buf[self.len] = b;
+        self.len += 1;
+    }
+
+    fn text<const M: usize>(&mut self, text: &[u8; M]) {
+        let mut i = 0usize;
+        while i < M {
+            self.byte(text[i]);
+            i += 1;
+        }
+    }
+
+    fn decimal(&mut self, n: u16) {
+        if n >= 10 { self.decimal(n / 10); }
+        self.byte(b'0' + (n % 10) as u8);
+    }
+}

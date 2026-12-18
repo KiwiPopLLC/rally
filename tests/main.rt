@@ -1,0 +1,77 @@
+use rally::{Command, Error, serve};
+
+fn equals<const M: usize>(text: &[u8; 64], n: usize, expected: &[u8; M]) -> bool {
+    if M > 64 || M != n { return false; }
+    let mut i = 0usize;
+    while i < M {
+        if text[i] != expected[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
+fn standard() -> u8 {
+    let spec = serve();
+    match spec.parse(b"serve --port 8080 --verbose") {
+        Ok(c) => if c.port != 8080 || !c.verbose { return 1; },
+        Err(_) => return 2,
+    }
+    match spec.parse(b" serve\t--verbose --port 65535\r\n") {
+        Ok(c) => if c.port != 65535 || !c.verbose { return 3; },
+        Err(_) => return 4,
+    }
+    match spec.parse_prefix(b"serve --port 1junk", 14) {
+        Ok(c) => if c.port != 1 || c.verbose { return 5; },
+        Err(_) => return 6,
+    }
+    match spec.parse_prefix(b"a", 2) { Err(Error::InvalidLength) => {}, _ => return 7 }
+    let mut line = [0u8; 64];
+    let n = match spec.help(&mut line) { Ok(n) => n, Err(_) => return 8 };
+    if !equals(&line, n, b"serve --port <1..65535> [--verbose]\n") { return 9; }
+    let mut small = [17u8; 1];
+    match spec.help(&mut small) { Err(Error::BufferTooSmall) => {}, _ => return 10 }
+    if small[0] != 17 { return 11; }
+    0
+}
+
+fn errors() -> u8 {
+    let spec = serve();
+    match spec.parse(b"serve --quiet") { Err(Error::UnknownFlag(6)) => {}, _ => return 12 }
+    match spec.parse(b"serve --port") { Err(Error::MissingValue(6)) => {}, _ => return 13 }
+    match spec.parse(b"serve --port --verbose") { Err(Error::MissingValue(6)) => {}, _ => return 14 }
+    match spec.parse(b"serve --port 0") { Err(Error::PortOutOfRange(13)) => {}, _ => return 15 }
+    match spec.parse(b"serve --port 65536") { Err(Error::PortOutOfRange(13)) => {}, _ => return 16 }
+    match spec.parse(b"serve --port 80x0") { Err(Error::InvalidDigit(15)) => {}, _ => return 17 }
+    match spec.parse(b"serve") { Err(Error::MissingPort(5)) => {}, _ => return 18 }
+    match spec.parse(b"other") { Err(Error::UnknownCommand(0)) => {}, _ => return 19 }
+    match spec.parse(b"serve --port 1 --port 2") { Err(Error::DuplicateFlag(15)) => {}, _ => return 20 }
+    match spec.parse(b"serve --verbose --verbose") { Err(Error::DuplicateFlag(16)) => {}, _ => return 21 }
+    match spec.parse(b"serve --port 999999999999999") { Err(Error::PortOutOfRange(13)) => {}, _ => return 22 }
+    0
+}
+
+fn renamed() -> u8 {
+    let custom = match Command::new(b"run", b"--listen", b"--debug", 10, 99) {
+        Ok(s) => s, Err(_) => return 23,
+    };
+    let mut line = [0u8; 64];
+    let n = match custom.help(&mut line) { Ok(n) => n, Err(_) => return 24 };
+    if !equals(&line, n, b"run --listen <10..99> [--debug]\n") { return 25; }
+    match custom.parse(b"run --listen 99 --debug") {
+        Ok(c) => if c.port != 99 || !c.verbose { return 26; },
+        Err(_) => return 27,
+    }
+    match custom.parse(b"run --listen 9") { Err(Error::PortOutOfRange(13)) => {}, _ => return 28 }
+    match Command::new(b"run", b"--foo", b"--foo", 1, 2) {
+        Err(Error::InvalidDefinition) => {}, _ => return 29,
+    }
+    0
+}
+
+fn main() -> u8 {
+    let a = standard();
+    if a != 0 { return a; }
+    let b = errors();
+    if b != 0 { return b; }
+    renamed()
+}
