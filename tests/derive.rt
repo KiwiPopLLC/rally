@@ -1,0 +1,96 @@
+use rally::{Parser, Text, Subcommand, ValueEnum, ValueParser};
+use rally::error::{Error, ErrorKind};
+use rally::builder::Command;
+
+#[derive(Drop, rally::ValueEnum)]
+enum Mode { Safe, ReadOnly, Fast }
+
+#[derive(Drop, rally::Parser)]
+struct HTTPServer {
+    listen_port: u16,
+    verbose: bool,
+    mode: Mode,
+    user: Text,
+}
+
+#[derive(Drop, rally::Args)]
+struct Delete { key: Text, force: bool }
+
+#[derive(Drop, rally::Subcommand)]
+enum Action { List, DeleteKey(Delete) }
+
+rally::parser! {
+    #[command(name = b"serve", version = b"1.0", about = b"Start a server")]
+    struct ServeOptions {
+        #[arg(short = b'p', long = b"port", value_parser = ValueParser::range(1, 65535), default_value = b"8080")]
+        listen_port: u16,
+        #[arg(short = b'v', help = b"Log requests")]
+        verbose: bool,
+        #[arg(positional_only = true)]
+        address: Text,
+    }
+}
+
+fn simple() -> u8 {
+    let parsed = match HTTPServer::try_parse_from(b"http-server --listen-port=80 --mode read-only --user bob --verbose") {
+        Ok(v) => v, Err(_) => return 100,
+    };
+    if parsed.listen_port != 80 || !parsed.verbose || !parsed.user.is(b"bob") { return 101; }
+    if !parsed.mode.name().is(b"read-only") { return 102; }
+    if !Mode::possible_values().is(b"safe,read-only,fast") { return 103; }
+    match HTTPServer::try_parse_from(b"http-server --listen-port=70000 --mode fast --user bob") {
+        Err(Error { kind: ErrorKind::ValueValidation, .. }) => {}, _ => return 104,
+    }
+    match HTTPServer::try_parse_from(b"http-server --listen-port=3 --mode invalid --user bob") {
+        Err(Error { kind: ErrorKind::InvalidValue, .. }) => {}, _ => return 105,
+    }
+    match HTTPServer::try_parse_from(b"http-server --mode fast --user bob") {
+        Err(e) => if !e.argument.is(b"listen-port") { return 106; }, _ => return 107,
+    }
+    0
+}
+
+fn configured() -> u8 {
+    let defaults = match ServeOptions::try_parse_from(b"serve localhost") {
+        Ok(m) => m, Err(_) => return 108,
+    };
+    if defaults.listen_port != 8080 || defaults.verbose || !defaults.address.is(b"localhost") { return 109; }
+    let short = match ServeOptions::try_parse_from(b"serve -vp3000 127.0.0.1") {
+        Ok(m) => m, Err(_) => return 110,
+    };
+    if short.listen_port != 3000 || !short.verbose { return 111; }
+    match ServeOptions::try_parse_from(b"serve --port 0 test") {
+        Err(Error { kind: ErrorKind::ValueValidation, .. }) => {}, _ => return 112,
+    }
+    let argv = match ServeOptions::try_parse_from_argv(b"serve\0--port\042\0a b\0", 20) {
+        Ok(m) => m, Err(_) => return 113,
+    };
+    if argv.listen_port != 42 || !argv.address.is(b"a b") { return 114; }
+    let mut help = [0u8; 256];
+    if let Err(_) = ServeOptions::command().render_help(&mut help) { return 115; }
+    0
+}
+
+fn subcommands() -> u8 {
+    let spec = Action::augment_subcommands(Command::new(b"tool")).subcommand_required(true);
+    let delete = match spec.try_get_matches_from(b"tool delete-key --key token --force") {
+        Ok(m) => m, Err(_) => return 116,
+    };
+    match Action::from_subcommand(&delete) {
+        Ok(Action::DeleteKey(args)) => if !args.key.is(b"token") || !args.force { return 117; },
+        _ => return 118,
+    }
+    let list = match spec.try_get_matches_from(b"tool list") {
+        Ok(m) => m, Err(_) => return 119,
+    };
+    match Action::from_subcommand(&list) { Ok(Action::List) => {}, _ => return 120 }
+    0
+}
+
+pub fn run() -> u8 {
+    let a = simple();
+    if a != 0 { return a; }
+    let b = configured();
+    if b != 0 { return b; }
+    subcommands()
+}

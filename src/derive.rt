@@ -1,0 +1,258 @@
+//! Typed extraction shares the same parser and definitions as the builder.
+use crate::{Arg, ArgAction, ArgMatches, Matches, Text, Value, ValueParser};
+use crate::builder::Command;
+use crate::error::{Error, ErrorKind};
+
+pub trait FromArg {
+    fn argument(id: Text) -> Arg;
+    fn from_value(value: &Value) -> Result<Self, ErrorKind>;
+}
+
+impl FromArg for bool {
+    fn argument(id: Text) -> Arg { Arg::from_id(id).action(ArgAction::SetTrue) }
+    fn from_value(value: &Value) -> Result<bool, ErrorKind> {
+        match value { Value::Bool(v) => Ok(*v), _ => Err(ErrorKind::InvalidValue) }
+    }
+}
+
+impl FromArg for Text {
+    fn argument(id: Text) -> Arg { Arg::from_id(id).required(true) }
+    fn from_value(value: &Value) -> Result<Text, ErrorKind> {
+        match value { Value::Text(v) => Ok(*v), _ => Err(ErrorKind::InvalidValue) }
+    }
+}
+
+macro_rules! integer {
+    ($ty:ty, $max:literal) => {
+        impl FromArg for $ty {
+            fn argument(id: Text) -> Arg {
+                Arg::from_id(id).value_parser(ValueParser::range(0, $max)).required(true)
+            }
+            fn from_value(value: &Value) -> Result<$ty, ErrorKind> {
+                match value {
+                    Value::U32(n) => {
+                        if *n > $max { return Err(ErrorKind::ValueValidation); }
+                        Ok(*n as $ty)
+                    },
+                    _ => Err(ErrorKind::InvalidValue),
+                }
+            }
+        }
+    };
+}
+
+integer!(u8, 255);
+integer!(u16, 65535);
+integer!(u32, 4294967295);
+
+pub fn extract<T: FromArg>(matches: &Matches, name: Text, id: Text) -> Result<T, Error> {
+    let (value, offset) = match matches.lookup(&id) {
+        Ok(pair) => pair,
+        Err(_) => return Err(Error {
+            kind: ErrorKind::MissingRequiredArgument, command: name, argument: id, offset: 0,
+        }),
+    };
+    match T::from_value(value) {
+        Ok(v) => Ok(v),
+        Err(kind) => Err(Error { kind, command: name, argument: id, offset }),
+    }
+}
+
+pub trait Args {
+    fn augment_args(command: Command) -> Command;
+    fn from_arg_matches(matches: &Matches, name: Text) -> Result<Self, Error>;
+}
+
+pub trait Parser {
+    fn command() -> Command;
+    fn from_matches(matches: &ArgMatches) -> Result<Self, Error>;
+
+    fn try_parse_from<const N: usize>(input: &[u8; N]) -> Result<Self, Error> {
+        let command = Self::command();
+        match command.try_get_matches_from(input) {
+            Ok(matches) => Self::from_matches(&matches),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn try_parse_from_argv<const N: usize>(input: &[u8; N], len: usize) -> Result<Self, Error> {
+        let command = Self::command();
+        match command.try_get_matches_from_argv(input, len) {
+            Ok(matches) => Self::from_matches(&matches),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+pub trait ValueEnum {
+    fn name(&self) -> Text;
+    fn possible_values() -> Text;
+    fn from_str(text: &Text) -> Result<Self, ErrorKind>;
+}
+
+pub trait Subcommand {
+    fn augment_subcommands(command: Command) -> Command;
+    fn from_subcommand(matches: &ArgMatches) -> Result<Self, Error>;
+}
+
+#[macro_export]
+macro_rules! identifier {
+    ($id:ident) => {{
+        let name = core::stringify!($id);
+        let mut bytes = [0u8; 48];
+        let mut i = 0usize;
+        while i < name.len() && i < 48 { bytes[i] = name.as_bytes()[i]; i += 1; }
+        $crate::Text::identifier(&bytes, name.len())
+    }};
+}
+
+#[macro_export]
+macro_rules! ValueEnum {
+    derive() ($vis:vis enum $name:ident { $($variant:ident),+ $(,)? }) => {
+        impl $crate::ValueEnum for $name {
+            fn name(&self) -> $crate::Text {
+                match self { $($name::$variant => $crate::identifier!($variant),)+ }
+            }
+
+            fn possible_values() -> $crate::Text {
+                let mut text = $crate::Text::identifier(&[0u8; 48], 0);
+                $(text.add_choice($crate::identifier!($variant));)+
+                text
+            }
+
+            fn from_str(text: &$crate::Text) -> Result<$name, $crate::error::ErrorKind> {
+                $(if text.equals(&$crate::identifier!($variant)) { return Ok($name::$variant); })+
+                Err($crate::error::ErrorKind::InvalidValue)
+            }
+        }
+
+        impl $crate::FromArg for $name {
+            fn argument(id: $crate::Text) -> $crate::Arg {
+                let choices = <$name as $crate::ValueEnum>::possible_values();
+                $crate::Arg::from_id(id).value_parser($crate::ValueParser::OneOf(choices)).required(true)
+            }
+            fn from_value(value: &$crate::Value) -> Result<$name, $crate::error::ErrorKind> {
+                match value {
+                    $crate::Value::Text(t) => <$name as $crate::ValueEnum>::from_str(t),
+                    _ => Err($crate::error::ErrorKind::InvalidValue),
+                }
+            }
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! Args {
+    derive() ($vis:vis struct $name:ident { $($fv:vis $field:ident: $ty:ty),* $(,)? }) => {
+        $crate::parser!(@args $name $(($field: $ty) [])*);
+    };
+}
+
+#[macro_export]
+macro_rules! Parser {
+    derive() ($vis:vis struct $name:ident { $($fv:vis $field:ident: $ty:ty),* $(,)? }) => {
+        $crate::parser!(@args $name $(($field: $ty) [])*);
+        $crate::parser!(@parser $name []);
+    };
+}
+
+#[macro_export]
+macro_rules! parser {
+    ($(#[command($($setting:ident = $value:expr),* $(,)?)])?
+        $vis:vis struct $name:ident {
+            $($(#[arg($($option:ident = $argument:expr),* $(,)?)])? $fv:vis $field:ident: $ty:ty),* $(,)?
+        }
+    ) => {
+        #[derive(Drop)]
+        $vis struct $name { $($fv $field: $ty,)* }
+        $crate::parser!(@args $name $(($field: $ty) [$($($option = $argument,)*)?])*);
+        $crate::parser!(@parser $name [$($($setting = $value,)*)?]);
+    };
+
+    (@parser $name:ident [$($setting:ident = $value:expr,)*]) => {
+        impl $crate::Parser for $name {
+            fn command() -> $crate::builder::Command {
+                let base = $crate::builder::Command::from_name($crate::identifier!($name))
+                    $(.$setting($value))*;
+                <$name as $crate::Args>::augment_args(base)
+            }
+            fn from_matches(matches: &$crate::ArgMatches) -> Result<$name, $crate::error::Error> {
+                <$name as $crate::Args>::from_arg_matches(matches.root(), $crate::identifier!($name))
+            }
+        }
+    };
+
+    (@args $name:ident $(($field:ident: $ty:ty) [$($option:ident = $argument:expr,)*])*) => {
+        impl $crate::Args for $name {
+            fn augment_args(command: $crate::builder::Command) -> $crate::builder::Command {
+                let mut command = command;
+                $(
+                    let arg = <$ty as $crate::FromArg>::argument($crate::identifier!($field));
+                    let arg = $crate::parser!(@configure arg; $($option = $argument,)*);
+                    command = command.arg(arg);
+                )*
+                command
+            }
+
+            fn from_arg_matches(
+                matches: &$crate::Matches, name: $crate::Text
+            ) -> Result<$name, $crate::error::Error> {
+                Ok($name {
+                    $($field: match $crate::derive::extract::<$ty>(matches, name, $crate::identifier!($field)) {
+                        Ok(v) => v,
+                        Err(e) => return Err(e),
+                    },)*
+                })
+            }
+        }
+    };
+
+    (@configure $arg:ident; ) => { $arg };
+    (@configure $arg:ident; default_value = $value:expr, $($rest:tt)*) => {{
+        let arg = $arg.required(false).default_value($value);
+        $crate::parser!(@configure arg; $($rest)*)
+    }};
+    (@configure $arg:ident; $key:ident = $value:expr, $($rest:tt)*) => {{
+        let arg = $arg.$key($value);
+        $crate::parser!(@configure arg; $($rest)*)
+    }};
+}
+
+#[macro_export]
+macro_rules! Subcommand {
+    derive() ($vis:vis enum $name:ident { $($variant:ident $(($payload:ty))?),+ $(,)? }) => {
+        impl $crate::Subcommand for $name {
+            fn augment_subcommands(command: $crate::builder::Command) -> $crate::builder::Command {
+                let mut command = command;
+                $(
+                    let child = $crate::builder::Command::from_name($crate::identifier!($variant));
+                    $(let child = <$payload as $crate::Args>::augment_args(child);)?
+                    command = command.subcommand(child);
+                )+
+                command
+            }
+
+            fn from_subcommand(matches: &$crate::ArgMatches) -> Result<$name, $crate::error::Error> {
+                let (command, args) = match matches.subcommand() {
+                    Ok(pair) => pair,
+                    Err(_) => return Err($crate::error::Error {
+                        kind: $crate::error::ErrorKind::MissingSubcommand,
+                        argument: $crate::identifier!($name), command: $crate::identifier!($name), offset: 0,
+                    }),
+                };
+                $(
+                    if command.equals(&$crate::identifier!($variant)) {
+                        return Ok($name::$variant $((match <$payload as $crate::Args>::from_arg_matches(args, *command) {
+                            Ok(v) => v,
+                            Err(e) => return Err(e),
+                        }))?);
+                    }
+                )+
+                Err($crate::error::Error {
+                    kind: $crate::error::ErrorKind::InvalidSubcommand,
+                    argument: *command, command: $crate::identifier!($name), offset: 0,
+                })
+            }
+        }
+    };
+}

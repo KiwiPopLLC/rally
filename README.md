@@ -58,9 +58,62 @@ Each command holds up to eight arguments and three child commands.
 Each scope stores 24 values including defaults. Each definition string
 or text value holds 48 bytes. A single argument can have one conflict
 and one dependency. Over-limit definitions fail validation. The builder
-has no shell expansion, direct OS argument or environment access, derive
-macros, completion scripts or unbounded nesting. The
+has no shell expansion, direct OS argument or environment access,
+completion scripts or unbounded nesting. The
 [builder tests](tests/builder.rt) cover both input modes and the limits.
+
+## Deriving typed commands
+
+Import `rally::Parser` for `try_parse_from`, `try_parse_from_argv` and
+`command()`. The derive builds the same `builder::Command` used by the
+manual API. Both struct names and field IDs become lower-case words
+separated by dashes. A boolean becomes a switch. Text, unsigned integers
+(`u8`, `u16`, `u32`) and derived value enums become required long options.
+
+```rust
+use rally::Parser;
+
+#[derive(Drop, rally::ValueEnum)]
+enum Mode { Fast, ReadOnly }
+
+#[derive(Drop, rally::Parser)]
+struct StartServer {
+    listen_port: u16,
+    mode: Mode,
+    verbose: bool,
+}
+
+fn main() -> u8 {
+    let result = StartServer::try_parse_from(
+        b"start-server --listen-port 80 --mode read-only --verbose"
+    );
+    match result {
+        Ok(server) => if server.listen_port == 80 && server.verbose { 0 } else { 1 },
+        Err(_) => 2,
+    }
+}
+```
+
+- Derive `Args` on a reusable group to get `augment_args` and
+  `from_arg_matches`. A `Parser` derive includes these. Derive `Subcommand`
+  on an enum of unit variants or one-field variants holding `Args`.
+  Call `Action::augment_subcommands(command)` to register the alternatives
+  and `Action::from_subcommand(&matches)` to recover the typed selection.
+- Derive `ValueEnum` on unit variants for validated choices. The combined
+  comma-separated spelling of all choices must fit 48 bytes. Implement
+  `FromArg` for custom field types.
+- For builder overrides, declare a struct inside `rally::parser! { ... }`.
+  The macro accepts `#[command(name = b"serve", version = b"1.0")]` on
+  the struct and `#[arg(short = b'p', default_value = b"8080")]` on a
+  field. A default makes the field optional. `positional_only = true`
+  removes the automatic long option. Helper attributes are local to
+  this macro. Each field extracts one value. Use the builder and
+  `get_many` for repeated values.
+
+The [derive tests](tests/derive.rt) include custom spellings, generated
+help, NUL-separated input, typed subcommands and invalid values. The
+standalone bootstrap core includes the string language items required
+for field and variant names.
 
 ## Typed server parser
 
@@ -109,22 +162,20 @@ The [tests](tests/main.rt) cover valid commands, revised names and ranges,
 both boundaries, unknown and repeated flags, missing values, invalid
 digits, long numbers and bounded help output.
 
-## Reproduce the checks
+## Build and test
 
-Use Linux, Rustup, Git, Bash, GNU utilities, Python 3 and a C toolchain.
-On ARM Linux install x86-64 QEMU user mode.
-Use paths without whitespace. From this checkout, set up the sibling
-Rattle tree once, then run the checks.
+All executable source, including the tests, is Rattle. The [crates](crates)
+file lists crate roots and their dependencies in the format read by the
+[pinned Rattle Stage 0 compiler](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/reference/stage0).
 
-```bash
-git clone https://github.com/anthropics/rattle.git ../rattle
-git -C ../rattle checkout --detach 3237c1496bb7566637d2bacf51c67d8c984d4e56
-rustup toolchain install nightly-2026-08-15 --profile minimal
-(cd ../rattle/antt && cargo +nightly-2026-08-15 build --locked --release -p antt \
-  --config profile.release.lto=false --config profile.release.codegen-units=16)
-bash tools/test.sh ../rattle
-```
+Build AnTT for that revision. Set `ANTT` to its absolute executable path
+and `X86_MODEL` to the checkout’s `x86-model` directory. Use paths without
+spaces and a fresh `WORK` directory for each build. Point `SKIPPED` and
+`UNCOMPILED` at an empty file so unsupported items fail the build.
 
-The tests execute x86-64 Linux programs produced by Rattle Stage 0 with a
-minimal bootstrap core. Stage 0 uses `--unproved` and does not verify source
-contracts or borrows. Restrict this experiment to trusted local inputs.
+From the repository root, invoke the compiler as
+`stage0.sh --unproved crates ./test-app`. Check that the compiler reports
+`skipped`, `uncompiled` and `stubs` are empty. Run `./test-app` on x86-64
+Linux or `qemu-x86_64 -cpu max ./test-app` on ARM Linux. A zero exit
+status means the tests passed. Stage 0 does not verify source contracts
+or borrowing. Use trusted local fixtures only.

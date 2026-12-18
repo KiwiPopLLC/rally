@@ -44,6 +44,8 @@ impl ArgMatches {
         ArgMatches { root: Matches::new(), child: Matches::new(), name: Text::empty() }
     }
 
+    pub fn root(&self) -> &Matches { &self.root }
+
     pub fn subcommand_name(&self) -> Result<&Text, Missing> {
         if self.name.len == 0 { return Err(Missing {}); }
         Ok(&self.name)
@@ -79,13 +81,20 @@ impl Matches {
         Matches { hits: [empty; 24], len: 0 }
     }
 
-    fn find(&self, id: &Text) -> Result<usize, Missing> {
+    pub(crate) fn find(&self, id: &Text) -> Result<usize, Missing> {
         let mut i = 0usize;
         while i < self.len {
             if self.hits[i].id.same(id) { return Ok(i); }
             i += 1;
         }
         Err(Missing {})
+    }
+
+    pub(crate) fn lookup(&self, id: &Text) -> Result<(&Value, usize), Missing> {
+        match self.find(id) {
+            Ok(i) => Ok((&self.hits[i].value, self.hits[i].offset)),
+            Err(e) => Err(e),
+        }
     }
 
     pub(crate) fn explicit(&self, id: &Text) -> bool {
