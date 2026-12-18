@@ -206,6 +206,64 @@ impl Matches {
         }
     }
 
+    fn environment_value<const N: usize>(
+        &mut self, spec: &Spec, arg: &Arg, bytes: &[u8; N], word: &Word,
+    ) -> Result<(), Error> {
+        let mut resolved = *arg;
+        match resolved.action {
+            ArgAction::SetTrue | ArgAction::SetFalse => resolved.parser = ValueParser::Bool,
+            ArgAction::Count => resolved.parser = ValueParser::range(0, 4294967295),
+            _ => {}
+        }
+        self.values(spec, &resolved, bytes, word, ValueSource::EnvVariable)
+    }
+
+    pub(crate) fn apply_process_env(&mut self, spec: &Spec) -> Result<(), Error> {
+        let vars = core::process::variables();
+        let mut i = 0usize;
+        while i < spec.len {
+            let arg = &spec.args[i];
+            i += 1;
+            if arg.env.len == 0 || self.explicit(&arg.id) { continue; }
+            // Keep the last match, copying only the selected value. CLI
+            // overrides and variables in inactive subcommands are skipped.
+            let mut from = 0usize;
+            let mut len = 0usize;
+            let mut pos = 0usize;
+            while pos < vars.len() {
+                let start = pos;
+                let mut same = true;
+                while pos < vars.len() && vars.byte(pos) != 0 && vars.byte(pos) != b'=' {
+                    let k = pos - start;
+                    if k >= arg.env.len || vars.byte(pos) != arg.env.bytes[k] { same = false; }
+                    pos += 1;
+                }
+                let matched = same && pos - start == arg.env.len && vars.byte(pos) == b'=';
+                if vars.byte(pos) == b'=' { pos += 1; }
+                let value = pos;
+                while pos < vars.len() && vars.byte(pos) != 0 { pos += 1; }
+                if matched { from = value; len = pos - value; }
+                if pos < vars.len() { pos += 1; }
+            }
+            if from == 0 { continue; }
+            if len > 4096 { return Err(spec.error(ErrorKind::TooLong, from, arg.id)); }
+            let mut bytes = [0u8; 4096];
+            let mut j = 0usize;
+            while j < len { bytes[j] = vars.byte(from + j); j += 1; }
+            let mut first = self.len;
+            let word = Word { start: 0, end: len };
+            if let Err(mut e) = self.environment_value(spec, arg, &bytes, &word) {
+                e.offset += from;
+                return Err(e);
+            }
+            while first < self.len {
+                self.hits[first].offset += from;
+                first += 1;
+            }
+        }
+        Ok(())
+    }
+
     /// Resolve the environment before enforcing relationships. CLI values
     /// take precedence even if the overridden variable is malformed.
     pub(crate) fn apply_env<const N: usize>(&mut self, spec: &Spec, bytes: &[u8; N], len: usize)
@@ -231,15 +289,7 @@ impl Matches {
                 if at < len { at += 1; }
             }
             if value.start == 0 { continue; }
-            let mut resolved = *arg;
-            match resolved.action {
-                ArgAction::SetTrue | ArgAction::SetFalse => resolved.parser = ValueParser::Bool,
-                ArgAction::Count => resolved.parser = ValueParser::range(0, 4294967295),
-                _ => {}
-            }
-            if let Err(e) = self.values(spec, &resolved, bytes, &value, ValueSource::EnvVariable) {
-                return Err(e);
-            }
+            if let Err(e) = self.environment_value(spec, arg, bytes, &value) { return Err(e); }
         }
         Ok(())
     }

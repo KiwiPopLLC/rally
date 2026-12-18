@@ -1,0 +1,49 @@
+//! Invoke with the synthetic inputs in the README. No input value is printed.
+use rally::{Parser, Text, Value, ValueSource, ValueParser};
+use rally::error::ErrorKind;
+
+rally::parser! {
+    #[command(name = b"example")]
+    struct Options {
+        #[arg(long = b"port", env = b"RALLY_PORT", value_parser = ValueParser::range(1, 65535))]
+        port: u16,
+        #[arg(env = b"RALLY_DEBUG")]
+        debug: bool,
+        #[arg(env = b"RALLY_LABEL")]
+        label: Text,
+        #[arg(positional_only = true)]
+        input: Text,
+    }
+}
+
+fn main() -> u8 {
+    let cmd = Options::command();
+    let matches = match cmd.try_get_matches() {
+        Ok(m) => m,
+        Err(e) => return match e.kind {
+            ErrorKind::MissingRequiredArgument => 10,
+            ErrorKind::InvalidValue => 11,
+            ErrorKind::ValueValidation => 12,
+            ErrorKind::DisplayHelp => 13,
+            ErrorKind::InvalidLength => 14,
+            ErrorKind::TooLong => 15,
+            _ => 16,
+        },
+    };
+    let options = match Options::try_parse() { Ok(o) => o, Err(_) => return 17 };
+    if !options.label.is(b"dog=kiwi") || !options.debug { return 18; }
+    match matches.value_source(b"port") {
+        Ok(ValueSource::EnvVariable) => {
+            if options.port != 8080 || !options.input.is(b"two words") { return 19; }
+            if let Ok(_) = matches.index_of(b"port") { return 20; }
+        }
+        Ok(ValueSource::CommandLine) => {
+            if options.port != 42 || options.input.len() != 0 { return 21; }
+            match matches.get_one(b"port") { Ok(Value::U32(42)) => {}, _ => return 22 }
+        }
+        _ => return 23,
+    }
+    // The explicit-input entry points remain isolated from process values.
+    if let Ok(_) = Options::try_parse_from(b"example file") { return 24; }
+    0
+}

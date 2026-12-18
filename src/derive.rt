@@ -67,6 +67,13 @@ pub trait Parser {
     fn command() -> Command;
     fn from_matches(matches: &ArgMatches) -> Result<Self, Error>;
 
+    fn try_parse() -> Result<Self, Error> {
+        match Self::command().try_get_matches() {
+            Ok(m) => Self::from_matches(&m),
+            Err(e) => Err(e),
+        }
+    }
+
     fn try_parse_from<const N: usize>(input: &[u8; N]) -> Result<Self, Error> {
         let command = Self::command();
         match command.try_get_matches_from(input) {
