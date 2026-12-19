@@ -16,7 +16,14 @@ fn app() -> Command {
 }
 
 fn options(spec: &Command) -> u8 {
-    let m = match spec.try_get_matches_from(b"app -vvp8080 --no-color --format=json --cache 1 -ta,b --tag c -- -x") {
+    if !spec.get_name().is(b"app") || spec.has_subcommands() { return 230; }
+    let mut args = spec.get_arguments();
+    if args.len() != 8 { return 231; }
+    let first = match args.next() { Ok(a) => a, Err(_) => return 232 };
+    if !first.get_id().is(b"verbose") || first.is_positional() { return 233; }
+    match first.get_short() { Ok(118) => {}, _ => return 234 }
+    if let Ok(_) = first.get_env() { return 235; }
+    let mut m = match spec.try_get_matches_from(b"app -vvp8080 --no-color --format=json --cache 1 -ta,b --tag c -- -x") {
         Ok(m) => m, Err(_) => return 30,
     };
     if m.get_flag(b"color") || m.get_flag(b"quiet") || !m.get_flag(b"cache") { return 31; }
@@ -25,11 +32,26 @@ fn options(spec: &Command) -> u8 {
     match m.index_of(b"port") { Ok(8) => {}, _ => return 34 }
     match m.get_one(b"path") { Ok(Value::Text(t)) => if !t.is(b"-x") { return 35; }, _ => return 36 }
     match m.value_source(b"port") { Ok(ValueSource::CommandLine) => {}, _ => return 37 }
+    let mut indices = match m.indices_of(b"tag") { Ok(it) => it, _ => return 211 };
+    if indices.len() != 3 { return 212; }
+    let first = match indices.next() { Ok(i) => i, _ => return 213 };
+    match indices.next_back() { Ok(i) => if i <= first { return 214; }, _ => return 215 }
+    let mut reverse = m.get_many(b"tag");
+    match reverse.next_back() { Ok(Value::Text(t)) => if !t.is(b"c") { return 216; }, _ => return 217 }
+    if reverse.len() != 2 { return 218; }
     let mut tags = m.get_many(b"tag");
     match tags.next() { Ok(Value::Text(t)) => if !t.is(b"a") { return 38; }, _ => return 39 }
     match tags.next() { Ok(Value::Text(t)) => if !t.is(b"b") { return 40; }, _ => return 41 }
     match tags.next() { Ok(Value::Text(t)) => if !t.is(b"c") { return 42; }, _ => return 43 }
     if let Ok(_) = tags.next() { return 44; }
+    let mut removed = match m.remove_many(b"tag") { Ok(v) => v, Err(_) => return 220 };
+    if removed.len() != 3 || m.contains_id(b"tag") { return 221; }
+    match removed.next_back() { Ok(Value::Text(t)) => if !t.is(b"c") { return 222; }, _ => return 223 }
+    match removed.next() { Ok(Value::Text(t)) => if !t.is(b"a") { return 224; }, _ => return 225 }
+    if removed.len() != 1 { return 226; }
+    match m.remove_one(b"port") { Ok(Value::U32(8080)) => {}, _ => return 227 }
+    if let Ok(_) = m.remove_one(b"port") { return 228; }
+    if !m.contains_id(b"path") { return 229; }
     let defaults = match spec.try_get_matches_from_prefix(b"app -vTRAILER", 3) {
         Ok(m) => m, Err(_) => return 45,
     };
@@ -129,7 +151,7 @@ fn definitions(spec: &Command) -> u8 {
     if let Err(_) = spec.render_help(&mut help) { return 86; }
     let simple = Command::new(b"add").arg(Arg::new(b"name").required(true));
     let size = match simple.render_usage(&mut output) { Ok(n) => n, _ => return 87 };
-    if !crate::equals(&output, size, b"Usage: add <name>\n") { return 88; }
+    if !crate::equals(&output, size, b"Usage: add <name>") { return 88; }
     let duplicate = Command::new(b"dupe")
         .arg(Arg::new(b"a").long(b"test")).arg(Arg::new(b"b").long(b"test"));
     if let Ok(()) = duplicate.validate() { return 89; }
@@ -160,6 +182,25 @@ fn definitions(spec: &Command) -> u8 {
 }
 
 pub fn run() -> u8 {
+    let strict = Command::new(b"app").arg(Arg::new(b"out").long(b"out").short(b'o').require_equals(true));
+    match strict.try_get_matches_from(b"app --out file") {
+        Err(Error { kind: ErrorKind::NoEquals, offset: 4, .. }) => {}, _ => return 201,
+    }
+    match strict.try_get_matches_from(b"app -ofile") {
+        Err(Error { kind: ErrorKind::NoEquals, .. }) => {}, _ => return 202,
+    }
+    if let Err(_) = strict.try_get_matches_from(b"app -o=file") { return 203; }
+    if let Err(_) = strict.try_get_matches_from(b"app --out=file") { return 204; }
+    let arg = Arg::new(b"debug").long(b"debug").alias(b"log").visible_alias(b"trace")
+        .short(b'd').short_alias(b'D').action(ArgAction::Count);
+    let aliases = Command::new(b"app").arg(arg);
+    match aliases.try_get_matches_from(b"app --log -Dd --trace") {
+        Ok(m) => if m.get_count(b"debug") != 4 || m.contains_id(b"log") { return 236; },
+        Err(_) => return 237,
+    }
+    if let Ok(_) = aliases.arg(Arg::new(b"other").long(b"log")).validate() { return 238; }
+    if let Ok(_) = Command::new(b"app").arg(arg.short_alias(b'h')).validate() { return 239; }
+
     let command = app();
     let parsed = options(&command);
     if parsed != 0 { return parsed; }

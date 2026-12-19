@@ -1,0 +1,59 @@
+use rally::{Arg, ArgAction, Value, ValueSource};
+use rally::builder::Command;
+use rally::error::{Error, ErrorKind};
+
+fn pair(a: Arg) -> Command {
+    Command::new(b"t").arg(a.short(b'a')).arg(Arg::new(b"b").short(b'b').action(ArgAction::SetTrue))
+}
+
+fn repeat() -> u8 {
+    let cmd = Command::new(b"t").args_override_self(true)
+        .arg(Arg::new(b"a").short(b'a').value_delimiter(b','))
+        .arg(Arg::new(b"b").short(b'b').action(ArgAction::SetTrue))
+        .arg(Arg::new(b"c").short(b'c').action(ArgAction::Count))
+        .arg(Arg::new(b"d").short(b'd').action(ArgAction::Append))
+        .subcommand(Command::new(b"run").arg(Arg::new(b"x").short(b'x')));
+    if !cmd.is_args_override_self() { return 221; }
+    let m = match cmd.try_get_matches_from(b"t -a 1,2 -a 3,4 -bbcc -d d -d e run -x a -x b") {
+        Ok(m) => m, _ => return 222,
+    };
+    if !m.get_flag(b"b") || m.get_count(b"c") != 2 || m.get_many(b"d").len() != 2 { return 223; }
+    let mut a = m.get_many(b"a");
+    if a.len() != 2 { return 224; }
+    match a.next() { Ok(Value::Text(t)) => if !t.is(b"3") { return 225; }, _ => return 226 }
+    match a.next() { Ok(Value::Text(t)) => if !t.is(b"4") { return 227; }, _ => return 228 }
+    let sub = match m.subcommand_matches(b"run") { Ok(m) => m, _ => return 229 };
+    match sub.get_one(b"x") { Ok(Value::Text(t)) => if !t.is(b"b") { return 230; }, _ => return 231 }
+    0
+}
+
+pub fn run() -> u8 {
+    let rc = repeat();
+    if rc != 0 { return rc; }
+    let a = Arg::new(b"a").overrides_with(b"b");
+    let cmd = pair(a.required(true));
+    match cmd.try_get_matches_from(b"t") {
+        Err(Error { kind: ErrorKind::MissingRequiredArgument, .. }) => {}, _ => return 232,
+    }
+    match cmd.try_get_matches_from(b"t -bb") {
+        Err(Error { kind: ErrorKind::ArgumentConflict, .. }) => {}, _ => return 233,
+    }
+    let m = match cmd.try_get_matches_from(b"t -a 1 -b") { Ok(m) => m, _ => return 234 };
+    if !m.get_flag(b"b") || m.contains_id(b"a") { return 235; }
+    let m = match cmd.try_get_matches_from(b"t -a 1 -b -a 2") { Ok(m) => m, _ => return 236 };
+    if m.get_flag(b"b") { return 237; }
+    match m.get_one(b"a") { Ok(Value::Text(t)) => if !t.is(b"2") { return 238; }, _ => return 239 }
+    let defaults = pair(a.default_value(b"fallback"));
+    let m = match defaults.try_get_matches_from(b"t -a 1 -b") { Ok(m) => m, _ => return 240 };
+    match m.value_source(b"a") { Ok(ValueSource::DefaultValue) => {}, _ => return 241 }
+    match m.get_one(b"a") { Ok(Value::Text(t)) => if !t.is(b"fallback") { return 242; }, _ => return 243 }
+    let local = pair(Arg::new(b"a").overrides_with(b"a"));
+    if let Err(_) = local.try_get_matches_from(b"t -a 1 -a 2") { return 244; }
+    let missing = pair(a.overrides_with(b"missing"));
+    match missing.try_get_matches_from(b"t") {
+        Err(Error { kind: ErrorKind::InvalidDefinition, .. }) => {}, _ => return 245,
+    }
+    let conflict = pair(Arg::new(b"a").required(true).conflicts_with(b"b"));
+    if let Err(_) = conflict.try_get_matches_from(b"t -b") { return 246; }
+    0
+}

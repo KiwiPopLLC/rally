@@ -1,6 +1,14 @@
 //! Inline command definitions. A builder can be reused for many invocations.
 use crate::error::{Error, ErrorKind};
 use crate::{Line, Word};
+mod output;
+pub use output::{HelpWriter, OutputError};
+mod template;
+mod aliases;
+mod choices;
+pub use choices::{PossibleValue, PossibleValues, PossibleValuesParser};
+pub use aliases::Aliases;
+use template::Help;
 
 #[derive(Copy, Drop)]
 pub struct Text {
@@ -12,7 +20,7 @@ pub struct Text {
 impl Text {
     pub(crate) fn empty() -> Text { Text { bytes: [0u8; 48], len: 0, valid: true } }
 
-    pub(crate) fn from<const N: usize>(bytes: &[u8; N]) -> Text {
+    pub fn from<const N: usize>(bytes: &[u8; N]) -> Text {
         Text::read(bytes, 0, N)
     }
 
@@ -49,6 +57,23 @@ impl Text {
         let mut i = 0usize;
         while i < self.len {
             if self.bytes[i] != bytes[word.start + i] { return false; }
+            i += 1;
+        }
+        true
+    }
+
+    pub(crate) fn valid(&self) -> bool { self.valid }
+
+    pub(crate) fn compare(&self, other: &Text, fold: bool) -> bool {
+        if !fold { return self.same(other); }
+        if !self.valid || !other.valid || self.len != other.len { return false; }
+        let mut i = 0usize;
+        while i < self.len {
+            let mut a = self.bytes[i];
+            let mut b = other.bytes[i];
+            if a >= 65 && a <= 90 { a += 32; }
+            if b >= 65 && b <= 90 { b += 32; }
+            if a != b { return false; }
             i += 1;
         }
         true
@@ -116,7 +141,7 @@ impl Text {
 }
 
 #[derive(Copy, Drop)]
-pub enum ArgAction { Set, SetTrue, SetFalse, Append, Count }
+pub enum ArgAction { Set, SetTrue, SetFalse, Append, Count, Help, HelpShort, HelpLong, Version }
 
 impl ArgAction {
     pub fn takes_values(&self) -> bool {
@@ -134,6 +159,7 @@ pub enum ValueParser {
     Bool,
     U32 { min: u32, max: u32 },
     OneOf(Text),
+    Choices(PossibleValuesParser),
 }
 
 impl ValueParser {
@@ -144,22 +170,175 @@ impl ValueParser {
 }
 
 #[derive(Copy, Drop)]
+pub(crate) enum Trigger { RequiredIf, RequiredAll, Unless, UnlessAll, RequiresIf, DefaultIf(bool, DefaultValues) }
+
+#[derive(Copy, Drop)]
+pub enum ArgPredicate { IsPresent, Equals(Text) }
+
+pub trait IntoPredicate { fn predicate(self) -> ArgPredicate; }
+impl IntoPredicate for ArgPredicate { fn predicate(self) -> ArgPredicate { self } }
+impl<'a, const N: usize> IntoPredicate for &'a [u8; N] {
+    fn predicate(self) -> ArgPredicate { ArgPredicate::Equals(Text::from(self)) }
+}
+
+#[derive(Copy, Drop)]
+pub enum DefaultValue { None, Some(Text) }
+
+pub trait IntoDefault { fn into_default(self) -> DefaultValue; }
+impl IntoDefault for DefaultValue {
+    fn into_default(self) -> DefaultValue { self }
+}
+impl<'a, const N: usize> IntoDefault for &'a [u8; N] {
+    fn into_default(self) -> DefaultValue { DefaultValue::Some(Text::from(self)) }
+}
+
+/// Raw defaults, before delimiter expansion. End offsets preserve empty
+/// strings without reserving a full Text per item in every argument.
+#[derive(Copy, Drop)]
+pub struct DefaultValues {
+    bytes: [u8; 96],
+    ends: [u8; 24],
+    count: u8,
+    valid: bool,
+}
+
+impl DefaultValues {
+    fn empty() -> Self {
+        DefaultValues { bytes: [0u8; 96], ends: [0u8; 24], count: 0, valid: true }
+    }
+
+    fn pack<const N: usize>(values: &[Text; N]) -> Self {
+        let mut list = Self::empty();
+        if N > 24 { list.valid = false; return list; }
+        let mut used = 0usize;
+        let mut i = 0usize;
+        while i < N {
+            let value = &values[i];
+            if !value.valid || value.len > 96 - used { list.valid = false; return list; }
+            let mut j = 0usize;
+            while j < value.len {
+                list.bytes[used] = value.bytes[j];
+                used += 1;
+                j += 1;
+            }
+            list.ends[i] = used as u8;
+            i += 1;
+        }
+        list.count = N as u8;
+        list
+    }
+
+    pub fn len(&self) -> usize { self.count as usize }
+    pub fn is_empty(&self) -> bool { self.count == 0 }
+    pub fn get(&self, index: usize) -> Result<Text, crate::parser::Missing> {
+        if index >= self.len() { return Err(crate::parser::Missing {}); }
+        let start = if index == 0 { 0usize } else { self.ends[index - 1] as usize };
+        Ok(Text::read(&self.bytes, start, self.ends[index] as usize))
+    }
+
+    fn write<const N: usize>(&self, out: &mut Line<N>) {
+        let mut i = 0usize;
+        while i < self.len() {
+            if i > 0 { out.byte(32); }
+            if let Ok(text) = self.get(i) { write_default(out, &text); }
+            i += 1;
+        }
+    }
+}
+
+// Match clap's quoting of empty values and ASCII whitespace.
+fn write_default<const N: usize>(out: &mut Line<N>, value: &Text) {
+    let mut quote = value.len == 0;
+    let mut i = 0usize;
+    while i < value.len {
+        let b = value.bytes[i];
+        if b == 32 || (b >= 9 && b <= 13) { quote = true; }
+        i += 1;
+    }
+    if !quote { value.write(out); return; }
+    out.byte(34);
+    i = 0;
+    while i < value.len {
+        let b = value.bytes[i];
+        match b {
+            9 => out.text(b"\\t"),
+            10 => out.text(b"\\n"),
+            13 => out.text(b"\\r"),
+            0 => out.text(b"\\0"),
+            34 | 92 => { out.byte(92); out.byte(b); },
+            _ => {
+                if b < 32 || b == 127 {
+                    let hex = b"0123456789abcdef";
+                    out.text(b"\\u{");
+                    if b >= 16 { out.byte(hex[(b / 16) as usize]); }
+                    out.byte(hex[(b % 16) as usize]);
+                    out.byte(125);
+                } else { out.byte(b); }
+            }
+        }
+        i += 1;
+    }
+    out.byte(34);
+}
+
+#[derive(Copy, Drop)]
+pub(crate) struct Condition {
+    pub(crate) trigger: Trigger,
+    pub(crate) id: Text,
+    pub(crate) value: Text,
+}
+
+#[derive(Copy, Drop)]
 pub struct Arg {
+    position: usize,
     pub(crate) id: Text,
     pub(crate) long: Text,
     pub(crate) short: u8,
+    aliases: [Text; 6],
+    alias_count: usize,
+    visible: [bool; 6],
+    short_aliases: [u8; 6],
+    short_visible: [bool; 6],
+    short_count: usize,
     pub(crate) action: ArgAction,
     pub(crate) parser: ValueParser,
+    pub(crate) exclusive: bool,
+    pub(crate) shared: bool,
+    pub(crate) inherited: bool,
     pub(crate) required: bool,
-    pub(crate) conflict: Text,
-    pub(crate) dependency: Text,
+    overrides: [Text; 4],
+    override_count: usize,
+    pub(crate) conflict: [Text; 4],
+    pub(crate) conditions: [Condition; 4],
+    pub(crate) condition_count: usize,
+    pub(crate) dependency: [Text; 4],
     pub(crate) env: Text,
-    pub(crate) default: Text,
-    pub(crate) has_default: bool,
+    pub(crate) default: DefaultValues,
+    pub(crate) missing: DefaultValues,
     pub(crate) delimiter: u8,
+    pub(crate) min_words: usize,
+    pub(crate) max_words: usize,
+    hidden: bool,
+    hide_default: bool,
+    hide_choices: bool,
+    hide_environment: bool,
+    pub(crate) last: bool,
+    pub(crate) trailing: bool,
     pub(crate) allow_hyphens: bool,
+    pub(crate) negative: bool,
+    pub(crate) fold_case: bool,
+    pub(crate) terminator: Text,
+    pub(crate) equals: bool,
     value_name: Text,
     help: Text,
+    long_help: Text,
+    heading: Text,
+    heading_set: bool,
+    display: usize,
+    explicit_order: bool,
+    next_line: bool,
+    hide_short: bool,
+    hide_long: bool,
     valid: bool,
 }
 
@@ -167,10 +346,16 @@ impl Arg {
     pub fn new<const N: usize>(id: &[u8; N]) -> Arg {
         let name = Text::from(id);
         Arg {
-            id: name, long: Text::empty(), short: 0, action: ArgAction::Set,
-            parser: ValueParser::String, required: false, conflict: Text::empty(),
-            dependency: Text::empty(), env: Text::empty(), default: Text::empty(), has_default: false,
-            delimiter: 0, allow_hyphens: false, value_name: name, help: Text::empty(), valid: true,
+            position: 0, id: name, long: Text::empty(), short: 0, action: ArgAction::Set,
+            aliases: [Text::empty(); 6], alias_count: 0, visible: [false; 6],
+            short_aliases: [0u8; 6], short_visible: [false; 6], short_count: 0,
+            overrides: [Text::empty(); 4], override_count: 0,
+            exclusive: false, shared: false, inherited: false, parser: ValueParser::String, required: false, conflict: [Text::empty(); 4],
+            conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
+            condition_count: 0,
+            dependency: [Text::empty(); 4], env: Text::empty(), default: DefaultValues::empty(), missing: DefaultValues::empty(),
+            min_words: 1, max_words: 1, delimiter: 0, hidden: false, hide_default: false, hide_choices: false, hide_environment: false, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), long_help: Text::empty(), heading: Text::empty(), heading_set: false, display: 999, explicit_order: false,
+            next_line: false, hide_short: false, hide_long: false, valid: true,
         }
     }
 
@@ -182,9 +367,108 @@ impl Arg {
         arg
     }
 
+    pub fn index(mut self, index: usize) -> Arg {
+        if index == 0 || index > 8 { self.valid = false; }
+        self.position = index;
+        self
+    }
+
+    pub fn get_index(&self) -> Result<usize, crate::parser::Missing> {
+        if self.position == 0 { return Err(crate::parser::Missing {}); }
+        Ok(self.position)
+    }
+
+    pub(crate) fn variable_position(&self) -> bool {
+        if let ArgAction::Append = self.action { return true; }
+        self.max_words > self.min_words && self.terminator.len == 0
+    }
+
     pub fn positional_only(mut self, yes: bool) -> Arg {
         if yes { self.short = 0; self.long = Text::empty(); }
         self
+    }
+
+    pub fn alias<const N: usize>(self, name: &[u8; N]) -> Arg {
+        self.add_alias(Text::from(name), false)
+    }
+
+    pub fn visible_alias<const N: usize>(self, name: &[u8; N]) -> Arg {
+        self.add_alias(Text::from(name), true)
+    }
+
+    fn add_alias(mut self, name: Text, visible: bool) -> Arg {
+        if self.alias_count == 6 || !name.label() || self.has_long(&name) {
+            self.valid = false;
+            return self;
+        }
+        self.aliases[self.alias_count] = name;
+        self.visible[self.alias_count] = visible;
+        self.alias_count += 1;
+        self
+    }
+
+    pub fn short_alias(self, flag: u8) -> Arg { self.add_short_alias(flag, false) }
+    pub fn visible_short_alias(self, flag: u8) -> Arg { self.add_short_alias(flag, true) }
+
+    fn add_short_alias(mut self, flag: u8, visible: bool) -> Arg {
+        if self.short_count == 6 || flag < 33 || flag > 126 || flag == b'-'
+            || flag == b'=' || self.has_short(flag) {
+            self.valid = false;
+            return self;
+        }
+        self.short_aliases[self.short_count] = flag;
+        self.short_visible[self.short_count] = visible;
+        self.short_count += 1;
+        self
+    }
+
+    pub(crate) fn has_short(&self, flag: u8) -> bool {
+        if flag == 0 { return false; }
+        if self.short == flag { return true; }
+        let mut i = 0usize;
+        while i < self.short_count {
+            if self.short_aliases[i] == flag { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    fn long_prefix(&self, word: &Text) -> bool {
+        if !word.valid || word.len == 0 { return false; }
+        let range = Word { start: 0, end: word.len };
+        if word.len <= self.long.len && word.matches(&self.long.bytes, &range) { return true; }
+        let mut i = 0usize;
+        while i < self.alias_count {
+            if word.len <= self.aliases[i].len && word.matches(&self.aliases[i].bytes, &range) { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    pub(crate) fn has_long(&self, name: &Text) -> bool {
+        if name.len == 0 { return false; }
+        if self.long.same(name) { return true; }
+        let mut i = 0usize;
+        while i < self.alias_count {
+            if self.aliases[i].same(name) { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    fn overlaps(&self, other: &Arg) -> bool {
+        if other.has_short(self.short) || other.has_long(&self.long) { return true; }
+        let mut i = 0usize;
+        while i < self.short_count {
+            if other.has_short(self.short_aliases[i]) { return true; }
+            i += 1;
+        }
+        i = 0;
+        while i < self.alias_count {
+            if other.has_long(&self.aliases[i]) { return true; }
+            i += 1;
+        }
+        false
     }
 
     pub fn short(mut self, flag: u8) -> Arg {
@@ -202,7 +486,58 @@ impl Arg {
     pub fn action(mut self, action: ArgAction) -> Arg { self.action = action; self }
     pub fn required(mut self, yes: bool) -> Arg { self.required = yes; self }
     pub fn value_parser(mut self, parser: ValueParser) -> Arg { self.parser = parser; self }
+    pub fn num_args(self, n: usize) -> Arg { self.num_args_range(n, n) }
+    pub fn num_args_range(mut self, min: usize, max: usize) -> Arg {
+        self.min_words = min;
+        self.max_words = max;
+        self
+    }
+    pub fn get_num_args(&self) -> (usize, usize) { (self.min_words, self.max_words) }
+
+    pub fn require_equals(mut self, yes: bool) -> Arg { self.equals = yes; self }
+    pub fn is_require_equals_set(&self) -> bool { self.equals }
+    pub fn hide(mut self, yes: bool) -> Arg { self.hidden = yes; self }
+    pub fn is_hide_set(&self) -> bool { self.hidden }
+    pub fn hide_possible_values(mut self, yes: bool) -> Arg { self.hide_choices = yes; self }
+    pub fn is_hide_possible_values_set(&self) -> bool { self.hide_choices }
+    pub fn hide_env(mut self, yes: bool) -> Arg { self.hide_environment = yes; self }
+    pub fn is_hide_env_set(&self) -> bool { self.hide_environment }
+
+    pub fn get_possible_values(&self) -> PossibleValues {
+        let values = if !self.action.takes_values() { Text::empty() } else {
+            match self.parser {
+                ValueParser::Choices(table) => return table.possible_values(),
+                ValueParser::OneOf(choices) => choices,
+                ValueParser::Bool => Text::from(b"true,false"),
+                _ => Text::empty(),
+            }
+        };
+        PossibleValuesParser::simple(&values).possible_values()
+    }
+    pub fn hide_default_value(mut self, yes: bool) -> Arg { self.hide_default = yes; self }
+    pub fn is_hide_default_value_set(&self) -> bool { self.hide_default }
+    pub fn last(mut self, yes: bool) -> Arg { self.last = yes; self }
+    pub fn trailing_var_arg(mut self, yes: bool) -> Arg { self.trailing = yes; self }
+    pub fn is_last_set(&self) -> bool { self.last }
+    pub fn is_trailing_var_arg_set(&self) -> bool { self.trailing }
     pub fn allow_hyphen_values(mut self, yes: bool) -> Arg { self.allow_hyphens = yes; self }
+
+    pub fn ignore_case(mut self, yes: bool) -> Arg { self.fold_case = yes; self }
+    pub fn is_ignore_case_set(&self) -> bool { self.fold_case }
+
+    pub fn allow_negative_numbers(mut self, yes: bool) -> Arg { self.negative = yes; self }
+    pub fn is_allow_negative_numbers_set(&self) -> bool { self.negative }
+
+    pub fn value_terminator<const N: usize>(mut self, token: &[u8; N]) -> Arg {
+        self.terminator = Text::from(token);
+        if N == 0 || !self.terminator.valid { self.valid = false; }
+        self
+    }
+
+    pub fn get_value_terminator(&self) -> Result<&Text, crate::parser::Missing> {
+        if self.terminator.len == 0 { return Err(crate::parser::Missing {}); }
+        Ok(&self.terminator)
+    }
 
     pub fn value_delimiter(mut self, delimiter: u8) -> Arg {
         if delimiter == 0 { self.valid = false; }
@@ -217,10 +552,72 @@ impl Arg {
         self
     }
 
-    pub fn default_value<const N: usize>(mut self, value: &[u8; N]) -> Arg {
-        self.default = Text::from(value);
-        self.has_default = true;
+    pub fn default_value_if<const N: usize, P: IntoPredicate, V: IntoDefault>(
+        self, id: &[u8; N], predicate: P, value: V,
+    ) -> Arg {
+        let default = match value.into_default() {
+            DefaultValue::Some(text) => DefaultValues::pack(&[text]),
+            DefaultValue::None => DefaultValues::empty(),
+        };
+        self.conditional_default(Text::from(id), predicate.predicate(), default)
+    }
+
+    pub fn default_values_if<const N: usize, P: IntoPredicate, const M: usize>(
+        self, id: &[u8; N], predicate: P, values: [Text; M],
+    ) -> Arg {
+        self.conditional_default(Text::from(id), predicate.predicate(), DefaultValues::pack(&values))
+    }
+
+    pub fn default_values_ifs<const N: usize, const M: usize>(
+        mut self, rules: [(Text, ArgPredicate, [Text; M]); N],
+    ) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            let rule = &rules[i];
+            self = self.conditional_default(rule.0, rule.1, DefaultValues::pack(&rule.2));
+            i += 1;
+        }
         self
+    }
+
+    fn conditional_default(self, id: Text, predicate: ArgPredicate, default: DefaultValues) -> Arg {
+        match predicate {
+            ArgPredicate::IsPresent => self.condition(Trigger::DefaultIf(true, default), id, Text::empty()),
+            ArgPredicate::Equals(key) => self.condition(Trigger::DefaultIf(false, default), id, key),
+        }
+    }
+
+    pub fn default_missing_value<const N: usize>(self, value: &[u8; N]) -> Arg {
+        self.default_missing_values([Text::from(value)])
+    }
+
+    pub fn default_missing_values<const N: usize>(mut self, values: [Text; N]) -> Arg {
+        self.missing = DefaultValues::pack(&values);
+        self
+    }
+
+    pub fn default_value<const N: usize>(self, value: &[u8; N]) -> Arg {
+        self.default_values([Text::from(value)])
+    }
+
+    pub fn default_values<const N: usize>(mut self, values: [Text; N]) -> Arg {
+        self.default = DefaultValues::pack(&values);
+        self
+    }
+
+    pub fn get_default_values(&self) -> &DefaultValues { &self.default }
+
+    pub fn long_help<const N: usize>(mut self, message: &[u8; N]) -> Arg {
+        self.long_help = Text::from(message);
+        self
+    }
+    pub fn hide_short_help(mut self, yes: bool) -> Arg { self.hide_short = yes; self }
+    pub fn hide_long_help(mut self, yes: bool) -> Arg { self.hide_long = yes; self }
+    pub fn is_hide_short_help_set(&self) -> bool { self.hide_short }
+    pub fn is_hide_long_help_set(&self) -> bool { self.hide_long }
+
+    fn hidden_for(&self, long: bool) -> bool {
+        self.hidden || (long && self.hide_long) || (!long && self.hide_short)
     }
 
     pub fn help<const N: usize>(mut self, message: &[u8; N]) -> Arg {
@@ -233,32 +630,194 @@ impl Arg {
         self
     }
 
-    pub fn conflicts_with<const N: usize>(mut self, id: &[u8; N]) -> Arg {
-        self.conflict = Text::from(id);
-        if !self.conflict.label() { self.valid = false; }
+    pub fn overrides_with<const N: usize>(self, id: &[u8; N]) -> Arg {
+        self.override_id(Text::from(id))
+    }
+
+    fn override_id(mut self, key: Text) -> Arg {
+        if !key.label() || self.override_count == 4 { self.valid = false; return self; }
+        self.overrides[self.override_count] = key;
+        self.override_count += 1;
         self
     }
 
-    pub fn requires_arg<const N: usize>(mut self, id: &[u8; N]) -> Arg {
-        self.dependency = Text::from(id);
-        if !self.dependency.label() { self.valid = false; }
+    pub(crate) fn overrides(&self, id: &Text) -> bool {
+        let mut i = 0usize;
+        while i < self.override_count {
+            if self.overrides[i].same(id) { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    fn relation(mut self, id: Text, conflict: bool) -> Arg {
+        if !id.label() || self.id.same(&id) { self.valid = false; return self; }
+        let mut i = 0usize;
+        while i < 4 {
+            let existing = if conflict { self.conflict[i] } else { self.dependency[i] };
+            if existing.same(&id) { return self; }
+            if existing.len == 0 {
+                if conflict { self.conflict[i] = id; } else { self.dependency[i] = id; }
+                return self;
+            }
+            i += 1;
+        }
+        self.valid = false;
         self
     }
 
+    pub(crate) fn conflicts(&self, id: &Text) -> bool {
+        let mut i = 0usize;
+        while i < 4 && self.conflict[i].len > 0 {
+            if self.conflict[i].same(id) { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    pub fn conflicts_with<const N: usize>(self, id: &[u8; N]) -> Arg {
+        self.relation(Text::from(id), true)
+    }
+
+    pub fn requires_arg<const N: usize>(self, id: &[u8; N]) -> Arg {
+        self.relation(Text::from(id), false)
+    }
+
+    fn condition(mut self, trigger: Trigger, id: Text, value: Text) -> Arg {
+        if self.condition_count == 4 || !id.label() || self.id.same(&id) || !value.valid {
+            self.valid = false;
+            return self;
+        }
+        self.conditions[self.condition_count] = Condition { trigger, id, value };
+        self.condition_count += 1;
+        self
+    }
+
+    pub fn required_if_eq<const N: usize, const M: usize>(self, id: &[u8; N], value: &[u8; M]) -> Arg {
+        self.condition(Trigger::RequiredIf, Text::from(id), Text::from(value))
+    }
+
+    pub fn required_unless_present<const N: usize>(self, id: &[u8; N]) -> Arg {
+        self.condition(Trigger::Unless, Text::from(id), Text::empty())
+    }
+
+    pub fn requires_if<const N: usize, const M: usize>(self, value: &[u8; N], id: &[u8; M]) -> Arg {
+        self.condition(Trigger::RequiresIf, Text::from(id), Text::from(value))
+    }
+
+    pub fn conflicts_with_all<const N: usize>(mut self, ids: &[Text; N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.relation(ids[i], true);
+            i += 1;
+        }
+        self
+    }
+
+    pub fn requires_all<const N: usize>(mut self, ids: &[Text; N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.relation(ids[i], false);
+            i += 1;
+        }
+        self
+    }
+
+    pub fn overrides_with_all<const N: usize>(mut self, ids: &[Text; N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.override_id(ids[i]);
+            i += 1;
+        }
+        self
+    }
+
+    pub fn required_unless_present_all<const N: usize>(mut self, ids: &[Text; N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.condition(Trigger::UnlessAll, ids[i], Text::empty());
+            i += 1;
+        }
+        self
+    }
+
+    pub fn required_unless_present_any<const N: usize>(mut self, ids: &[Text; N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.condition(Trigger::Unless, ids[i], Text::empty());
+            i += 1;
+        }
+        self
+    }
+
+    pub fn required_if_eq_all<const N: usize>(mut self, ids: &[(Text, Text); N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.condition(Trigger::RequiredAll, ids[i].0, ids[i].1);
+            i += 1;
+        }
+        self
+    }
+
+    pub fn required_if_eq_any<const N: usize>(mut self, ids: &[(Text, Text); N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.condition(Trigger::RequiredIf, ids[i].0, ids[i].1);
+            i += 1;
+        }
+        self
+    }
+
+    pub fn requires_ifs<const N: usize>(mut self, ids: &[(Text, Text); N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.condition(Trigger::RequiresIf, ids[i].1, ids[i].0);
+            i += 1;
+        }
+        self
+    }
+
+    fn appends(&self) -> bool { match self.action { ArgAction::Append => true, _ => false } }
     pub(crate) fn positional(&self) -> bool { self.short == 0 && self.long.len == 0 }
 
+    pub fn exclusive(mut self, yes: bool) -> Arg { self.exclusive = yes; self }
+    pub fn is_exclusive_set(&self) -> bool { self.exclusive }
+
+    pub fn global(mut self, yes: bool) -> Arg { self.shared = yes; self }
+    pub fn is_global_set(&self) -> bool { self.shared }
+
     fn valid_arg(&self) -> bool {
+        if (self.last || self.trailing) && !self.positional() { return false; }
+        if self.trailing && (self.last || (self.max_words == 1 && !self.appends())) { return false; }
+        if self.shared && (self.required || self.positional()) { return false; }
         if !self.valid || !self.id.label() || !self.value_name.label()
-            || !self.default.valid || !self.help.valid { return false; }
-        if self.short == b'h' || self.long.is(b"help") { return false; }
-        if self.conflict.same(&self.id) || self.dependency.same(&self.id) { return false; }
-        if self.conflict.len != 0 && self.conflict.same(&self.dependency) { return false; }
-        if !self.action.takes_values() && (self.positional() || self.has_default) { return false; }
-        if self.delimiter != 0 {
-            if let ArgAction::Append = self.action {} else { return false; }
+            || !self.default.valid || !self.help.valid || !self.long_help.valid || !self.heading.valid { return false; }
+        if self.min_words == 0 && (self.positional() || !self.action.takes_values()) { return false; }
+        if !self.missing.valid || (!self.missing.is_empty() && (self.positional() || !self.action.takes_values())) {
+            return false;
+        }
+        if self.max_words == 0 || self.min_words > self.max_words || self.max_words > 24 { return false; }
+        if self.max_words > 1 && !self.action.takes_values() { return false; }
+        if self.min_words > 1 && self.equals { return false; }
+        if self.equals && (self.positional() || !self.action.takes_values()) { return false; }
+        if self.positional() && (self.alias_count > 0 || self.short_count > 0) { return false; }
+        let mut i = 0usize;
+        while i < self.alias_count {
+            if self.long.same(&self.aliases[i]) { return false; }
+            i += 1;
+        }
+        i = 0;
+        while i < self.short_count {
+            if self.short == self.short_aliases[i] { return false; }
+            i += 1;
+        }
+        if !self.action.takes_values() && (self.positional() || !self.default.is_empty()) { return false; }
+        if self.delimiter != 0 || self.terminator.len > 0 || self.negative {
+            if !self.action.takes_values() { return false; }
         }
         match &self.parser {
             ValueParser::U32 { min, max } => if *min > *max { return false; },
+            ValueParser::Choices(table) => if !table.valid() { return false; },
             ValueParser::OneOf(choices) => {
                 if !choices.valid || choices.len == 0 || choices.bytes[choices.len - 1] == b',' { return false; }
                 let mut i = 0usize;
@@ -272,7 +831,12 @@ impl Arg {
         true
     }
 
-    fn write<const N: usize>(&self, out: &mut Line<N>, full: bool) {
+    fn write<const N: usize>(&self, out: &mut Line<N>, full: bool, long: bool) {
+        self.write_label(out, full);
+        if full { self.write_description(out, long, false); }
+    }
+
+    fn write_label<const N: usize>(&self, out: &mut Line<N>, full: bool) {
         if self.short != 0 && (full || self.long.len == 0) {
             out.byte(b'-');
             out.byte(self.short);
@@ -283,47 +847,261 @@ impl Arg {
             self.long.write(out);
         }
         if self.action.takes_values() {
-            if !self.positional() { out.byte(b' '); }
-            out.byte(b'<');
-            self.value_name.write(out);
-            out.byte(b'>');
-        }
-        if let ArgAction::Append = self.action { out.text(b"..."); }
-        if let ArgAction::Count = self.action { out.text(b"..."); }
-        if full {
-            if self.help.len != 0 { out.text(b"  "); self.help.write(out); }
-            if self.has_default {
-                out.text(b" [default ");
-                self.default.write(out);
-                out.byte(b']');
+            if self.min_words == 0 {
+                if !self.equals { out.byte(b' '); }
+                out.byte(b'[');
+                if self.equals { out.byte(b'='); }
+            } else if !self.positional() { out.byte(if self.equals { b'=' } else { b' ' }); }
+            let mut i = 0usize;
+            while i == 0 || i < self.min_words {
+                if i != 0 { out.byte(b' '); }
+                out.byte(b'<');
+                self.value_name.write(out);
+                out.byte(b'>');
+                i += 1;
             }
+            if i < self.max_words { out.text(b"..."); }
+            if self.min_words == 0 { out.byte(b']'); }
+        }
+        if self.positional() && self.appends() && self.min_words == self.max_words { out.text(b"..."); }
+        if let ArgAction::Count = self.action { out.text(b"..."); }
+    }
+
+    fn description_text(&self, long: bool) -> &Text {
+        if self.long_help.len > 0 && (long || self.help.len == 0) { &self.long_help } else { &self.help }
+    }
+
+    fn write_description<const N: usize>(&self, out: &mut Line<N>, long: bool, template: bool) {
+        let message = self.description_text(long);
+        if template { self.template_description(out, long, message, true); return; }
+        if message.len != 0 { out.text(b"  "); message.write(out); }
+        if self.visible_count() != 0 {
+            out.byte(32);
+            self.write_aliases(out);
+        }
+        if !self.default.is_empty() && !self.hide_default {
+            out.text(b" [default ");
+            self.default.write(out);
+            out.byte(b']');
         }
     }
 }
 
 #[derive(Copy, Drop)]
+pub struct ArgGroup {
+    pub(crate) id: Text,
+    pub(crate) members: [Text; 8],
+    pub(crate) len: usize,
+    pub(crate) required: bool,
+    pub(crate) multiple: bool,
+    pub(crate) dependency: Text,
+    pub(crate) conflict: Text,
+    valid: bool,
+}
+
+impl ArgGroup {
+    pub fn new<const N: usize>(id: &[u8; N]) -> ArgGroup {
+        ArgGroup {
+            id: Text::from(id), members: [Text::empty(); 8], len: 0,
+            required: false, multiple: false, valid: true,
+            dependency: Text::empty(), conflict: Text::empty(),
+        }
+    }
+
+    pub fn arg<const N: usize>(mut self, name: &[u8; N]) -> ArgGroup {
+        let member = Text::from(name);
+        if self.len == 8 || !member.label() || self.has(&member) {
+            self.valid = false;
+            return self;
+        }
+        self.members[self.len] = member;
+        self.len += 1;
+        self
+    }
+
+    pub fn required(mut self, yes: bool) -> ArgGroup { self.required = yes; self }
+    pub fn multiple(mut self, yes: bool) -> ArgGroup { self.multiple = yes; self }
+    pub fn is_multiple(&self) -> bool { self.multiple }
+    pub fn is_required_set(&self) -> bool { self.required }
+    pub fn get_id(&self) -> &Text { &self.id }
+
+    pub fn requires_arg<const N: usize>(mut self, name: &[u8; N]) -> ArgGroup {
+        self.dependency = Text::from(name);
+        if !self.dependency.label() { self.valid = false; }
+        self
+    }
+    pub fn conflicts_with<const N: usize>(mut self, name: &[u8; N]) -> ArgGroup {
+        self.conflict = Text::from(name);
+        if !self.conflict.label() { self.valid = false; }
+        self
+    }
+
+    pub(crate) fn has(&self, id: &Text) -> bool {
+        let mut i = 0usize;
+        while i < self.len {
+            if self.members[i].same(id) { return true; }
+            i += 1;
+        }
+        false
+    }
+}
+
+#[derive(Copy, Drop)]
 pub(crate) struct Spec {
+    flags: Arg,
+    aliases: [Text; 6],
+    visible: [bool; 6],
+    alias_count: usize,
+    infer: bool,
+    infer_long: bool,
+    hidden: bool,
+    no_help: bool,
+    no_help_subcommand: bool,
+    no_version: bool,
+    propagate_version: bool,
+    pub(crate) help_if_empty: bool,
+    pub(crate) negate_requirements: bool,
+    pub(crate) args_conflict: bool,
+    pub(crate) precedence: bool,
+    pub(crate) missing_pos: bool,
+    pub(crate) external: bool,
+    pub(crate) override_self: bool,
+    pub(crate) groups: [ArgGroup; 4],
+    pub(crate) group_count: usize,
     // Zero is the top-level command. Node i+1 is children[i].
     pub(crate) parent: usize,
     pub(crate) required: bool,
     pub(crate) name: Text,
     pub(crate) version: Text,
+    help: Help,
     about: Text,
+    long_about: Text,
+    long_version: Text,
+    index: usize,
     pub(crate) args: [Arg; 8],
     pub(crate) len: usize,
     valid: bool,
 }
 
 impl Spec {
+    fn write_groups<const N: usize>(&self, line: &mut Line<N>) {
+        let mut g = 0usize;
+        while g < self.group_count {
+            let group = &self.groups[g];
+            if group.required {
+                line.text(b" <");
+                let mut j = 0usize;
+                while j < group.len {
+                    if j > 0 { line.byte(b'|'); }
+                    let mut k = 0usize;
+                    while k < self.len {
+                        let mut member = self.args[k];
+                        if member.id.same(&group.members[j]) {
+                            if let ArgAction::Append = member.action { member.action = ArgAction::Set; }
+                            member.write_label(line, false);
+                            break;
+                        }
+                        k += 1;
+                    }
+                    j += 1;
+                }
+                line.byte(b'>');
+            }
+            g += 1;
+        }
+    }
+
     fn new(name: Text) -> Spec {
         Spec {
-            parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
+            flags: Arg::new(b"command"),
+            aliases: [Text::empty(); 6], visible: [false; 6], alias_count: 0, infer: false, infer_long: false,
+            hidden: false, no_help: false, no_help_subcommand: false, no_version: false, propagate_version: false,
+            help_if_empty: false, negate_requirements: false, args_conflict: false, precedence: false, missing_pos: false, external: false,
+            override_self: false, parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
+            help: Help::new(), long_about: Text::empty(), long_version: Text::empty(), index: 0,
+            groups: [ArgGroup::new(b""); 4], group_count: 0,
             args: [Arg::new(b""); 8], len: 0, valid: true,
         }
     }
 
     pub(crate) fn error(&self, kind: ErrorKind, offset: usize, argument: Text) -> Error {
-        Error { kind, argument, offset, command: self.name }
+        Error { kind, argument, offset, command: self.name, command_index: self.index, long: false, topic: false }
+    }
+
+    pub(crate) fn display(&self, kind: ErrorKind, offset: usize, id: Text, long: bool) -> Error {
+        let mut e = self.error(kind, offset, id);
+        e.long = long;
+        e
+    }
+
+    fn named(&self, name: &Text) -> bool {
+        if self.name.same(name) { return true; }
+        let mut i = 0usize;
+        while i < self.alias_count {
+            if self.aliases[i].same(name) { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    fn overlaps_command(&self, other: &Spec) -> bool {
+        if other.named(&self.name) { return true; }
+        let mut i = 0usize;
+        while i < self.alias_count {
+            if other.named(&self.aliases[i]) { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    pub(crate) fn resolve_long(&self, name: &Text, flags: Switches) -> LongMatch {
+        if flags.help && name.is(b"help") { return LongMatch::Help; }
+        if flags.version && name.is(b"version") { return LongMatch::Version; }
+        let mut candidate = LongMatch::Unknown;
+        let mut count = 0usize;
+        let mut i = 0usize;
+        while i < self.len {
+            let arg = &self.args[i];
+            if arg.has_long(name) { return LongMatch::Argument(i); }
+            if flags.infer && arg.long_prefix(name) {
+                candidate = LongMatch::Argument(i);
+                count += 1;
+            }
+            i += 1;
+        }
+        if flags.infer && name.valid && name.len != 0 {
+            let range = Word { start: 0, end: name.len };
+            if flags.help && name.len <= 4 && name.matches(b"help", &range) {
+                candidate = LongMatch::Help;
+                count += 1;
+            }
+            if flags.version && name.len <= 7 && name.matches(b"version", &range) {
+                candidate = LongMatch::Version;
+                count += 1;
+            }
+        }
+        if count == 1 { candidate } else { LongMatch::Unknown }
+    }
+
+    fn prefix(&self, word: &Text) -> bool {
+        if !word.valid || word.len == 0 { return false; }
+        let range = Word { start: 0, end: word.len };
+        if word.len <= self.name.len && word.matches(&self.name.bytes, &range) { return true; }
+        let mut i = 0usize;
+        while i < self.alias_count {
+            if word.len <= self.aliases[i].len && word.matches(&self.aliases[i].bytes, &range) { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    fn required_group_member(&self, id: &Text) -> bool {
+        let mut i = 0usize;
+        while i < self.group_count {
+            if self.groups[i].required && self.groups[i].has(id) { return true; }
+            i += 1;
+        }
+        false
     }
 
     fn contains(&self, id: &Text) -> bool {
@@ -335,33 +1113,127 @@ impl Spec {
         false
     }
 
-    fn validate(&self) -> Result<(), Error> {
-        if !self.valid || !self.name.label() || !self.version.valid || !self.about.valid {
+    // One-based positional ranks map to declaration slots. Explicit
+    // indices do not advance Clap's implicit counter. A collision or
+    // gap is a definition error even if no input reaches that slot.
+    pub(crate) fn positions(&self) -> Result<([usize; 8], usize), Error> {
+        let mut slots = [self.len; 8];
+        let mut count = 0usize;
+        let mut implicit = 0usize;
+        let mut i = 0usize;
+        while i < self.len {
+            let arg = &self.args[i];
+            if arg.positional() {
+                let rank = if arg.position == 0 { implicit += 1; implicit } else { arg.position };
+                if rank > 8 || slots[rank - 1] != self.len {
+                    return Err(self.error(ErrorKind::InvalidDefinition, 0, arg.id));
+                }
+                slots[rank - 1] = i;
+                count += 1;
+            } else if arg.position != 0 {
+                return Err(self.error(ErrorKind::InvalidDefinition, 0, arg.id));
+            }
+            i += 1;
+        }
+        i = 0;
+        while i < count {
+            if slots[i] == self.len { return Err(self.error(ErrorKind::InvalidDefinition, 0, self.name)); }
+            i += 1;
+        }
+        Ok((slots, count))
+    }
+
+    fn validate(&self, flags: Switches, defaults: bool) -> Result<(), Error> {
+        let mut alias = 0usize;
+        while alias < self.alias_count {
+            if self.name.same(&self.aliases[alias]) {
+                return Err(self.error(ErrorKind::InvalidDefinition, 0, self.name));
+            }
+            alias += 1;
+        }
+        if (self.propagate_version && !flags.has_version) || !self.valid || !self.name.label() || !self.version.valid || !self.about.valid
+            || !self.help.valid() || !self.long_about.valid || !self.long_version.valid {
             return Err(self.error(ErrorKind::InvalidDefinition, 0, self.name));
         }
         let mut i = 0usize;
-        let mut variable = false;
+        while i < self.group_count {
+            let g = &self.groups[i];
+            let bad = self.error(ErrorKind::InvalidDefinition, 0, g.id);
+            if !g.valid || !g.id.label() || g.len == 0 || self.contains(&g.id) { return Err(bad); }
+            if g.conflict.len > 0 && !self.contains(&g.conflict) { return Err(bad); }
+            if g.dependency.len > 0 && !self.contains(&g.dependency) { return Err(bad); }
+            let mut j = 0usize;
+            while j < i {
+                if self.groups[j].id.same(&g.id) { return Err(bad); }
+                j += 1;
+            }
+            j = 0;
+            while j < g.len {
+                if !self.contains(&g.members[j]) { return Err(bad); }
+                j += 1;
+            }
+            i += 1;
+        }
+        i = 0;
+        let (slots, count) = match self.positions() { Ok(v) => v, Err(e) => return Err(e) };
         let mut optional = false;
+        while i < count {
+            let arg = &self.args[slots[i]];
+            let invalid = self.error(ErrorKind::InvalidDefinition, 0, arg.id);
+            if i + 1 < count {
+                if arg.last || arg.trailing { return Err(invalid); }
+                let next = &self.args[slots[i + 1]];
+                if arg.variable_position() && !next.last &&
+                    (i + 2 != count || !next.required || next.variable_position()) { return Err(invalid); }
+            }
+            if !self.missing_pos && optional && arg.required && !arg.last { return Err(invalid); }
+            if !arg.required { optional = true; }
+            i += 1;
+        }
+        i = 0;
         while i < self.len {
             let arg = &self.args[i];
             let invalid = self.error(ErrorKind::InvalidDefinition, 0, arg.id);
-            if !arg.valid_arg() || (arg.has_default && arg.required) { return Err(invalid); }
-            if arg.has_default {
-                if let Err(e) = crate::parser::validate_default(self, arg) { return Err(e); }
+            if let ArgAction::Version = arg.action { if !flags.has_version { return Err(invalid); } }
+            if !arg.valid_arg() || (!arg.default.is_empty() && arg.required) { return Err(invalid); }
+            if defaults {
+                if let Err(e) = crate::parser::validate_defaults(self, arg, &arg.missing) { return Err(e); }
+                if let Err(e) = crate::parser::validate_defaults(self, arg, &arg.default) { return Err(e); }
             }
-            if self.version.len != 0 && (arg.short == b'V' || arg.long.is(b"version")) { return Err(invalid); }
-            if arg.conflict.len > 0 && !self.contains(&arg.conflict) { return Err(invalid); }
-            if arg.dependency.len > 0 && !self.contains(&arg.dependency) { return Err(invalid); }
-            if arg.positional() {
-                if variable || (optional && arg.required) { return Err(invalid); }
-                if let ArgAction::Append = arg.action { variable = true; }
-                if !arg.required { optional = true; }
+            if flags.help && (arg.has_short(b'h') || arg.has_long(&Text::from(b"help"))) { return Err(invalid); }
+            if flags.version && (arg.has_short(b'V') || arg.has_long(&Text::from(b"version"))) { return Err(invalid); }
+            let mut target = 0usize;
+            while target < arg.override_count {
+                if !self.contains(&arg.overrides[target]) { return Err(invalid); }
+                target += 1;
+            }
+            let mut condition = 0usize;
+            while condition < arg.condition_count {
+                let c = &arg.conditions[condition];
+                if !self.contains(&c.id) { return Err(invalid); }
+                if let Trigger::DefaultIf(_, value) = c.trigger {
+                    if !arg.action.takes_values() || arg.required { return Err(invalid); }
+                    if !value.valid { return Err(invalid); }
+                    if defaults {
+                        if let Err(e) = crate::parser::validate_defaults(self, arg, &value) { return Err(e); }
+                    }
+                }
+                condition += 1;
+            }
+            let mut relation = 0usize;
+            while relation < 4 {
+                let conflict = &arg.conflict[relation];
+                let dependency = &arg.dependency[relation];
+                if conflict.len > 0 && !self.contains(conflict) { return Err(invalid); }
+                if dependency.len > 0 && (!self.contains(dependency) || arg.conflicts(dependency)) {
+                    return Err(invalid);
+                }
+                relation += 1;
             }
             let mut j = 0usize;
             while j < i {
                 let other = &self.args[j];
-                if arg.id.same(&other.id) || (arg.short != 0 && arg.short == other.short)
-                    || (arg.long.len != 0 && arg.long.same(&other.long)) { return Err(invalid); }
+                if arg.id.same(&other.id) || arg.overlaps(other) { return Err(invalid); }
                 j += 1;
             }
             i += 1;
@@ -369,6 +1241,9 @@ impl Spec {
         Ok(())
     }
 }
+
+#[derive(Copy, Drop)]
+enum Output { Usage, Help, Version, HelpCommand }
 
 #[derive(Drop)]
 pub struct Command {
@@ -396,10 +1271,69 @@ impl Command {
         self
     }
 
-    pub fn arg(mut self, arg: Arg) -> Command {
+    pub fn group(mut self, group: ArgGroup) -> Command {
+        if self.root.group_count == 4 { self.root.valid = false; return self; }
+        self.root.groups[self.root.group_count] = group;
+        self.root.group_count += 1;
+        self
+    }
+
+    // Children are stored after their parents. Stop inheritance at a
+    // locally declared ID and let that command own its subtree.
+    fn inherit(&mut self, start: usize, mut arg: Arg) {
+        if !arg.shared { return; }
+        arg.inherited = true;
+        let mut active = [false; 9];
+        active[0] = true;
+        let mut i = start;
+        while i < self.len {
+            let child = &mut self.children[i];
+            if active[child.parent] && !child.contains(&arg.id) {
+                if child.len == 8 { child.valid = false; return; }
+                child.args[child.len] = arg;
+                child.len += 1;
+                active[i + 1] = true;
+            }
+            i += 1;
+        }
+    }
+
+    pub fn allow_missing_positional(mut self, yes: bool) -> Command {
+        self.root.missing_pos = yes;
+        self
+    }
+
+    pub fn is_allow_missing_positional_set(&self) -> bool { self.root.missing_pos }
+
+    pub fn args<const N: usize>(mut self, args: [Arg; N]) -> Command {
+        let mut i = 0usize;
+        while i < N {
+            self = self.arg(args[i]);
+            i += 1;
+        }
+        self
+    }
+
+    pub fn arg(mut self, mut arg: Arg) -> Command {
         if self.root.len >= 8 { self.root.valid = false; return self; }
+        if !arg.heading_set { arg.heading = self.root.help.current_heading; }
+        if arg.explicit_order { self.root.help.ordered = true; }
+        if !arg.positional() {
+            let display = self.root.help.take_order();
+            if !arg.explicit_order { arg.display = display; }
+        }
+        self.inherit(0, arg);
         self.root.args[self.root.len] = arg;
         self.root.len += 1;
+        self
+    }
+
+    pub fn long_about<const N: usize>(mut self, message: &[u8; N]) -> Command {
+        self.root.long_about = Text::from(message);
+        self
+    }
+    pub fn long_version<const N: usize>(mut self, version: &[u8; N]) -> Command {
+        self.root.long_version = Text::from(version);
         self
     }
 
@@ -413,6 +1347,111 @@ impl Command {
         self
     }
 
+    pub fn hide(mut self, yes: bool) -> Command { self.root.hidden = yes; self }
+    pub fn is_hide_set(&self) -> bool { self.root.hidden }
+    pub fn disable_help_subcommand(mut self, yes: bool) -> Command {
+        self.root.no_help_subcommand = yes;
+        self
+    }
+    pub fn is_disable_help_subcommand_set(&self) -> bool { self.root.no_help_subcommand }
+    pub fn disable_help_flag(mut self, yes: bool) -> Command { self.root.no_help = yes; self }
+    pub fn is_disable_help_flag_set(&self) -> bool { self.root.no_help }
+    pub fn propagate_version(mut self, yes: bool) -> Command { self.root.propagate_version = yes; self }
+    pub fn is_propagate_version_set(&self) -> bool { self.root.propagate_version }
+    pub fn disable_version_flag(mut self, yes: bool) -> Command { self.root.no_version = yes; self }
+    pub fn is_disable_version_flag_set(&self) -> bool { self.root.no_version }
+
+    // Propagation applies from the first enabling ancestor downwards.
+    // An explicit override replaces just one of the two version strings.
+    fn versions(&self, id: usize) -> (Text, Text) {
+        let mut first = id;
+        let mut cursor = id;
+        while cursor != 0 {
+            cursor = self.node(cursor).parent;
+            if self.node(cursor).propagate_version { first = cursor; }
+        }
+        let mut short = self.node(id).version;
+        let mut long = self.node(id).long_version;
+        cursor = id;
+        while cursor != first && (short.len == 0 || long.len == 0) {
+            cursor = self.node(cursor).parent;
+            if short.len == 0 { short = self.node(cursor).version; }
+            if long.len == 0 { long = self.node(cursor).long_version; }
+        }
+        (short, long)
+    }
+
+    // Resolve inherited switches at use time so builder call order cannot
+    // change how a child validates, renders or parses its own arguments.
+    pub(crate) fn switches(&self, mut id: usize) -> Switches {
+        let versions = self.versions(id);
+        let has_version = versions.0.len != 0 || versions.1.len != 0;
+        let mut flags = Switches {
+            help: true, help_subcommand: self.has_children(id), infer: false,
+            version: has_version, has_version,
+        };
+        loop {
+            let spec = self.node(id);
+            flags.help_subcommand = flags.help_subcommand && !spec.no_help_subcommand;
+            flags.help = flags.help && !spec.no_help;
+            flags.version = flags.version && !spec.no_version;
+            flags.infer = flags.infer || spec.infer_long;
+            if id == 0 { return flags; }
+            id = spec.parent;
+        }
+    }
+
+    pub fn infer_long_args(mut self, yes: bool) -> Command { self.root.infer_long = yes; self }
+    pub fn is_infer_long_args_set(&self) -> bool { self.root.infer_long }
+    pub fn infer_subcommands(mut self, yes: bool) -> Command { self.root.infer = yes; self }
+    pub fn is_infer_subcommands_set(&self) -> bool { self.root.infer }
+    pub fn short_flag(mut self, flag: u8) -> Command {
+        self.root.flags = self.root.flags.short(flag);
+        self
+    }
+
+    pub fn long_flag<const N: usize>(mut self, name: &[u8; N]) -> Command {
+        self.root.flags = self.root.flags.long(name);
+        self
+    }
+
+    pub fn short_flag_alias(self, flag: u8) -> Command { self.add_short_flag(flag, false) }
+    pub fn visible_short_flag_alias(self, flag: u8) -> Command { self.add_short_flag(flag, true) }
+    fn add_short_flag(mut self, flag: u8, visible: bool) -> Command {
+        if self.root.flags.has_short(flag) { return self; }
+        self.root.flags = self.root.flags.add_short_alias(flag, visible);
+        self
+    }
+
+    pub fn long_flag_alias<const N: usize>(self, flag: &[u8; N]) -> Command {
+        self.add_long_flag(Text::from(flag), false)
+    }
+    pub fn visible_long_flag_alias<const N: usize>(self, flag: &[u8; N]) -> Command {
+        self.add_long_flag(Text::from(flag), true)
+    }
+    fn add_long_flag(mut self, flag: Text, visible: bool) -> Command {
+        if !self.root.flags.has_long(&flag) { self.root.flags = self.root.flags.add_alias(flag, visible); }
+        self
+    }
+
+    pub fn alias<const N: usize>(self, name: &[u8; N]) -> Command {
+        self.add_command_alias(Text::from(name), false)
+    }
+    pub fn visible_alias<const N: usize>(self, name: &[u8; N]) -> Command {
+        self.add_command_alias(Text::from(name), true)
+    }
+    fn add_command_alias(mut self, name: Text, visible: bool) -> Command {
+        let n = self.root.alias_count;
+        if n >= 6 || !name.label() || self.root.named(&name) {
+            self.root.valid = false;
+            return self;
+        }
+        self.root.aliases[n] = name;
+        self.root.visible[n] = visible;
+        self.root.alias_count += 1;
+        self
+    }
+
     pub fn subcommand(mut self, child: Command) -> Command {
         if child.len >= 8 - self.len {
             self.root.valid = false;
@@ -422,17 +1461,66 @@ impl Command {
         // A parent always occurs before any of its descendants.
         let offset = self.len + 1;
         self.children[self.len] = child.root;
+        let display = self.root.help.take_order();
+        if child.root.help.explicit_order { self.root.help.ordered = true; }
+        else { self.children[self.len].help.display = display; }
+        self.children[self.len].index = offset;
         self.len += 1;
         let mut i = 0usize;
         while i < child.len {
             let mut node = child.children[i];
             node.parent += offset;
+            node.index += offset;
             self.children[self.len] = node;
             self.len += 1;
             i += 1;
         }
+        let mut j = 0usize;
+        while j < self.root.len {
+            let arg = self.root.args[j];
+            self.inherit(offset - 1, arg);
+            j += 1;
+        }
         self
     }
+
+    pub fn args_override_self(mut self, yes: bool) -> Command {
+        self.root.override_self = yes;
+        self
+    }
+
+    pub fn is_args_override_self(&self) -> bool { self.root.override_self }
+
+    pub fn arg_required_else_help(mut self, yes: bool) -> Command {
+        self.root.help_if_empty = yes;
+        self
+    }
+    pub fn is_arg_required_else_help_set(&self) -> bool { self.root.help_if_empty }
+
+    pub fn args_conflicts_with_subcommands(mut self, yes: bool) -> Command {
+        self.root.args_conflict = yes;
+        self
+    }
+    pub fn is_args_conflicts_with_subcommands_set(&self) -> bool { self.root.args_conflict }
+
+    pub fn subcommand_precedence_over_arg(mut self, yes: bool) -> Command {
+        self.root.precedence = yes;
+        self
+    }
+    pub fn is_subcommand_precedence_over_arg_set(&self) -> bool { self.root.precedence }
+
+    pub fn subcommand_negates_reqs(mut self, yes: bool) -> Command {
+        self.root.negate_requirements = yes;
+        self
+    }
+    pub fn is_subcommand_negates_reqs_set(&self) -> bool { self.root.negate_requirements }
+
+    pub fn allow_external_subcommands(mut self, yes: bool) -> Command {
+        self.root.external = yes;
+        self
+    }
+
+    pub fn is_allow_external_subcommands_set(&self) -> bool { self.root.external }
 
     pub fn subcommand_required(mut self, yes: bool) -> Command { self.root.required = yes; self }
 
@@ -451,29 +1539,109 @@ impl Command {
         false
     }
 
-    pub(crate) fn find_child<const N: usize>(&self, parent: usize, bytes: &[u8; N], word: &Word)
-        -> usize {
+    fn infers_children(&self, parent: usize) -> bool {
+        let mut ancestor = parent;
+        let mut infer = self.root.infer;
+        while ancestor > 0 {
+            let spec = self.node(ancestor);
+            if spec.infer { infer = true; break; }
+            ancestor = spec.parent;
+        }
+        infer
+    }
+
+    pub(crate) fn short_child(&self, parent: usize, flag: u8) -> usize {
         let mut i = 0usize;
         while i < self.len {
             let child = &self.children[i];
-            if child.parent == parent && child.name.matches(bytes, word) { return i + 1; }
+            if child.parent == parent && child.flags.has_short(flag) { return i + 1; }
             i += 1;
         }
         0
     }
 
-    pub fn validate(&self) -> Result<(), Error> {
+    pub(crate) fn long_child(&self, parent: usize, flag: &Text) -> usize {
+        let infer = self.infers_children(parent);
+        let mut candidate = 0usize;
+        let mut ambiguous = false;
+        let mut i = 0usize;
+        while i < self.len {
+            let child = &self.children[i];
+            if child.parent == parent {
+                if child.flags.has_long(flag) { return i + 1; }
+                if infer && child.flags.long.len > 0 && child.flags.long_prefix(flag) {
+                    if candidate != 0 { ambiguous = true; }
+                    candidate = i + 1;
+                }
+            }
+            i += 1;
+        }
+        if ambiguous { 0 } else { candidate }
+    }
+
+    pub(crate) fn find_child<const N: usize>(&self, parent: usize, bytes: &[u8; N], word: &Word, exact: bool)
+        -> Child {
+        if parent > self.len { return Child::Unknown; }
+        let name = Text::read(bytes, word.start, word.end);
+        let infer = self.infers_children(parent);
+        let help = self.switches(parent).help_subcommand;
+        if help && name.is(b"help") { return Child::Help; }
+        let mut candidate = Child::Unknown;
+        if !exact && infer && help && name.len > 0 && name.len < 4
+            && name.matches(b"help", &Word { start: 0, end: name.len }) {
+            candidate = Child::Help;
+        }
+        let mut ambiguous = false;
+        let mut i = 0usize;
+        while i < self.len {
+            let child = &self.children[i];
+            if child.parent == parent {
+                if child.named(&name) { return Child::Named(i + 1); }
+                if !exact && infer && child.prefix(&name) {
+                    match candidate { Child::Unknown => {}, _ => ambiguous = true }
+                    candidate = Child::Named(i + 1);
+                }
+            }
+            i += 1;
+        }
+        if ambiguous { Child::Unknown } else { candidate }
+    }
+
+    pub fn validate(&self) -> Result<(), Error> { self.validate_definition(true) }
+
+    // Parse only the winning source. Explicit validation still checks
+    // all defaults, including conditional defaults that may never apply.
+    pub(crate) fn validate_definition(&self, defaults: bool) -> Result<(), Error> {
         let mut id = 0usize;
         while id <= self.len {
             let node = self.node(id);
-            if let Err(e) = node.validate() { return Err(e); }
-            if node.required && !self.has_children(id) {
+            if let Err(e) = node.validate(self.switches(id), defaults) { return Err(e); }
+            if id != 0 {
+                let parent = self.node(node.parent);
+                let builtins = self.switches(node.parent);
+                let f = &node.flags;
+                let invalid = parent.error(ErrorKind::InvalidDefinition, 0, node.name);
+                if !f.valid_arg()
+                    || (builtins.help && (f.has_short(b'h') || f.has_long(&Text::from(b"help"))))
+                    || (builtins.version && (f.has_short(b'V') || f.has_long(&Text::from(b"version")))) {
+                    return Err(invalid);
+                }
+                let mut k = 0usize;
+                while k < parent.len {
+                    if f.overlaps(&parent.args[k]) { return Err(invalid); }
+                    k += 1;
+                }
+            }
+            if id != 0 && self.switches(node.parent).help_subcommand && node.named(&Text::from(b"help")) {
+                return Err(node.error(ErrorKind::InvalidDefinition, 0, node.name));
+            }
+            if node.required && !node.external && !self.has_children(id) {
                 return Err(node.error(ErrorKind::InvalidDefinition, 0, node.name));
             }
             let mut j = 1usize;
             while j < id {
                 let other = self.node(j);
-                if other.parent == node.parent && node.name.same(&other.name) {
+                if other.parent == node.parent && (node.overlaps_command(other) || node.flags.overlaps(&other.flags)) {
                     return Err(self.node(node.parent).error(ErrorKind::InvalidDefinition, 0, node.name));
                 }
                 j += 1;
@@ -483,16 +1651,44 @@ impl Command {
         Ok(())
     }
 
+    pub fn render_long_help<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
+        self.render(0, out, Output::Help, true)
+    }
+
+    pub fn render_long_version<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
+        self.render(0, out, Output::Version, true)
+    }
+
+    /// Render an outcome from this command tree, including nested aliases.
+    /// Other parse errors are returned unchanged.
+    pub fn render_display<const N: usize>(&self, error: &Error, out: &mut [u8; N]) -> Result<usize, Error> {
+        let output = match error.kind {
+            ErrorKind::DisplayHelp => if error.topic { Output::HelpCommand } else { Output::Help },
+            ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => Output::Help,
+            ErrorKind::DisplayVersion => Output::Version,
+            _ => return Err(*error),
+        };
+        let id = error.command_index;
+        if id > self.len || !self.node(id).name.same(&error.command) {
+            return Err(self.root.error(ErrorKind::InvalidSubcommand, error.offset, error.command));
+        }
+        let long = match output {
+            Output::Help => error.long && (!(self.node(id).help.custom() || self.grouped_help(id)) || self.has_long_help(id)),
+            _ => error.long,
+        };
+        self.render(id, out, output, long)
+    }
+
     pub fn render_help<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
-        self.render(0, out, true, false)
+        self.render(0, out, Output::Help, false)
     }
 
     pub fn render_usage<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
-        self.render(0, out, false, false)
+        self.render(0, out, Output::Usage, false)
     }
 
     pub fn render_version<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
-        self.render(0, out, false, true)
+        self.render(0, out, Output::Version, false)
     }
 
     pub fn render_subcommand_help<const N: usize, const M: usize>(
@@ -503,86 +1699,323 @@ impl Command {
         while pos < M {
             let word = crate::next(name, M, pos);
             if word.start == M { break; }
-            let child = self.find_child(id, name, &word);
-            if child == 0 {
-                return Err(self.node(id).error(ErrorKind::InvalidSubcommand, word.start,
-                    Text::read(name, word.start, word.end)));
-            }
-            id = child;
+            id = match self.find_child(id, name, &word, false) {
+                Child::Named(i) => i,
+                _ => return Err(self.node(id).error(ErrorKind::InvalidSubcommand, word.start,
+                    Text::read(name, word.start, word.end))),
+            };
             pos = word.end;
         }
         if id == 0 { return Err(self.root.error(ErrorKind::InvalidSubcommand, 0, Text::from(name))); }
-        self.render(id, out, true, false)
+        self.render(id, out, Output::Help, false)
     }
 
     fn render<const N: usize>(
-        &self, id: usize, out: &mut [u8; N], full: bool, version: bool
+        &self, id: usize, out: &mut [u8; N], output: Output, long: bool
     ) -> Result<usize, Error> {
-        if let Err(e) = self.validate() { return Err(e); }
+        if let Err(e) = self.validate_definition(false) { return Err(e); }
+        let full = match output { Output::Help => true, _ => false };
+        let version = match output { Output::Version => true, _ => false };
+        let topic = match output { Output::HelpCommand => true, _ => false };
         let spec = self.node(id);
-        let mut line = Line { buf: [0u8; N], len: 0, full: false };
-        if version {
-            spec.name.write(&mut line);
-            if spec.version.len != 0 { line.byte(b' '); spec.version.write(&mut line); }
+        let flags = self.switches(id);
+        let mut visible = false;
+        let mut child = 0usize;
+        while child < self.len {
+            if self.children[child].parent == id && !self.children[child].hidden { visible = true; }
+            child += 1;
+        }
+        let mut line = Line::<N>::new();
+        if full && (spec.help.custom() || self.grouped_help(id)) { return self.custom_help(id, long, out); }
+        if !full && !topic && !version && self.grouped_help(id) {
+            line.text(b"Usage: ");
+            self.synopsis(id, &mut line);
+            if line.full { return Err(spec.error(ErrorKind::BufferTooSmall, 0, Text::empty())); }
+            let mut i = 0usize;
+            while i < line.len { out[i] = line.buf[i]; i += 1; }
+            return Ok(line.len);
+        }
+        if full { spec.help.before(&mut line, long, 0); }
+        if topic {
+            line.text(b"Print this message or the help of the given subcommand(s)\n\nUsage: ");
+        } else if !version {
+            let description = if long && spec.long_about.len > 0 { &spec.long_about } else { &spec.about };
+            if full && description.len > 0 { description.write(&mut line); line.byte(b'\n'); }
+            line.text(b"Usage: ");
+        }
+        let mut chain = [0usize; 8];
+        let mut count = 0usize;
+        let mut current = id;
+        while current != 0 {
+            chain[count] = current;
+            count += 1;
+            current = self.node(current).parent;
+        }
+        self.root.name.write(&mut line);
+        while count > 0 {
+            count -= 1;
+            line.byte(if version { b'-' } else { b' ' });
+            let item = self.node(chain[count]);
+            let f = &item.flags;
+            if version || f.positional() { item.name.write(&mut line); }
+            else {
+                line.byte(b'{');
+                item.name.write(&mut line);
+                if f.long.len > 0 { line.text(b"|--"); f.long.write(&mut line); }
+                if f.short != 0 { line.text(b"|-"); line.byte(f.short); }
+                line.byte(b'}');
+            }
+        }
+        if topic {
+            line.text(b" help [COMMAND]...\n\nArguments:\n  [COMMAND]...  Print help for the subcommand(s)\n");
+        } else if version {
+            let versions = self.versions(id);
+            let value = if versions.1.len > 0 && (long || versions.0.len == 0) {
+                &versions.1
+            } else { &versions.0 };
+            line.byte(b' ');
+            value.write(&mut line);
             line.byte(b'\n');
         } else {
-            if full && spec.about.len > 0 { spec.about.write(&mut line); line.byte(b'\n'); }
-            line.text(b"Usage: ");
-            let mut chain = [0usize; 8];
-            let mut count = 0usize;
-            let mut current = id;
-            while current != 0 {
-                chain[count] = current;
-                count += 1;
-                current = self.node(current).parent;
-            }
-            self.root.name.write(&mut line);
-            while count > 0 {
-                count -= 1;
-                line.byte(b' ');
-                self.node(chain[count]).name.write(&mut line);
+            let (slots, _) = match spec.positions() { Ok(v) => v, Err(e) => return Err(e) };
+            let mut order = [0usize; 8];
+            let mut rank = 0usize;
+            let mut cursor = 0usize;
+            while cursor < spec.len {
+                order[cursor] = cursor;
+                if spec.args[cursor].positional() {
+                    order[cursor] = slots[rank];
+                    rank += 1;
+                }
+                cursor += 1;
             }
             let mut i = 0usize;
             while i < spec.len {
-                let arg = &spec.args[i];
+                let arg = &spec.args[order[i]];
+                if (arg.hidden_for(long) || spec.required_group_member(&arg.id)) && !arg.required {
+                    i += 1;
+                    continue;
+                }
                 line.byte(b' ');
                 if !arg.required { line.byte(b'['); }
-                arg.write(&mut line, false);
+                if arg.last { line.text(b"-- "); }
+                arg.write(&mut line, false, long);
                 if !arg.required { line.byte(b']'); }
                 i += 1;
             }
-            if self.has_children(id) {
-                if spec.required { line.text(b" <COMMAND>"); } else { line.text(b" [COMMAND]"); }
+            spec.write_groups(&mut line);
+            if visible || spec.external {
+                spec.help.command_label(&mut line, spec.required);
             }
             line.byte(b'\n');
             if full {
                 let mut j = 0usize;
                 while j < spec.len {
+                    if spec.args[order[j]].hidden_for(long) { j += 1; continue; }
                     line.text(b"  ");
-                    spec.args[j].write(&mut line, true);
+                    let a = &spec.args[order[j]];
+                    if spec.help.next_line || a.next_line {
+                        a.write_label(&mut line, true);
+                        line.text(b"\n          ");
+                        a.write_description(&mut line, long, true);
+                    } else { a.write(&mut line, true, long); }
                     line.byte(b'\n');
                     j += 1;
                 }
-                line.text(b"  -h, --help  Print help\n");
-                if spec.version.len > 0 { line.text(b"  -V, --version  Print version\n"); }
-                if self.has_children(id) {
+                if flags.help {
+                    if spec.help.next_line { line.text(b"  -h, --help\n          Print help\n"); }
+                    else { line.text(b"  -h, --help  Print help\n"); }
+                }
+                if flags.version {
+                    if spec.help.next_line { line.text(b"  -V, --version\n          Print version\n"); }
+                    else { line.text(b"  -V, --version  Print version\n"); }
+                }
+                if visible {
                     line.text(b"Commands:\n");
                     let mut k = 0usize;
                     while k < self.len {
-                        if self.children[k].parent != id { k += 1; continue; }
+                        if self.children[k].parent != id || self.children[k].hidden { k += 1; continue; }
                         line.text(b"  ");
-                        self.children[k].name.write(&mut line);
+                        let child = &self.children[k];
+                        child.write_heading(&mut line);
                         line.text(b"  ");
-                        self.children[k].about.write(&mut line);
+                        if child.about.len != 0 { child.about.write(&mut line); }
+                        else { child.long_about.write(&mut line); }
+                        if child.has_visible_aliases() {
+                            line.byte(32);
+                            child.write_aliases(&mut line);
+                        }
                         line.byte(b'\n');
                         k += 1;
+                    }
+                    if flags.help_subcommand {
+                        line.text(b"  help  Print this message or the help of the given subcommand(s)\n");
                     }
                 }
             }
         }
+        if full { spec.help.footer(&mut line, long); }
         if line.full { return Err(spec.error(ErrorKind::BufferTooSmall, 0, Text::empty())); }
         let mut i = 0usize;
         while i < line.len { out[i] = line.buf[i]; i += 1; }
         Ok(line.len)
     }
+}
+
+impl Arg {
+    pub fn get_id(&self) -> &Text { &self.id }
+    pub fn get_action(&self) -> &ArgAction { &self.action }
+    pub fn get_value_parser(&self) -> &ValueParser { &self.parser }
+    pub fn is_positional(&self) -> bool { self.positional() }
+    pub fn is_required_set(&self) -> bool { self.required }
+    pub fn is_allow_hyphen_values_set(&self) -> bool { self.allow_hyphens }
+
+    pub fn get_long(&self) -> Result<&Text, crate::parser::Missing> { present(&self.long) }
+    pub fn get_help(&self) -> Result<&Text, crate::parser::Missing> { present(&self.help) }
+    pub fn get_long_help(&self) -> Result<&Text, crate::parser::Missing> { present(&self.long_help) }
+    pub fn get_env(&self) -> Result<&Text, crate::parser::Missing> { present(&self.env) }
+
+    pub fn get_short(&self) -> Result<u8, crate::parser::Missing> {
+        if self.short == 0 { return Err(crate::parser::Missing {}); }
+        Ok(self.short)
+    }
+
+    pub fn get_value_delimiter(&self) -> Result<u8, crate::parser::Missing> {
+        if self.delimiter == 0 { return Err(crate::parser::Missing {}); }
+        Ok(self.delimiter)
+    }
+}
+
+fn present(text: &Text) -> Result<&Text, crate::parser::Missing> {
+    if text.len == 0 { return Err(crate::parser::Missing {}); }
+    Ok(text)
+}
+
+#[derive(Copy, Drop)]
+enum ArgumentKind { All, Positional, Option }
+
+#[derive(Drop)]
+pub struct Arguments<'a> { command: &'a Command, front: usize, back: usize, kind: ArgumentKind }
+
+impl<'a> Arguments<'a> {
+    fn accepts(&self, arg: &Arg) -> bool {
+        match self.kind {
+            ArgumentKind::All => true,
+            ArgumentKind::Positional => arg.positional(),
+            ArgumentKind::Option => !arg.positional() && arg.action.takes_values(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        let mut n = 0usize;
+        let mut i = self.front;
+        while i < self.back {
+            if self.accepts(&self.command.root.args[i]) { n += 1; }
+            i += 1;
+        }
+        n
+    }
+
+    pub fn next(&mut self) -> Result<&'a Arg, crate::parser::Missing> {
+        while self.front < self.back {
+            let i = self.front;
+            self.front += 1;
+            let arg = &self.command.root.args[i];
+            if self.accepts(arg) { return Ok(arg); }
+        }
+        Err(crate::parser::Missing {})
+    }
+
+    pub fn next_back(&mut self) -> Result<&'a Arg, crate::parser::Missing> {
+        while self.front < self.back {
+            self.back -= 1;
+            let arg = &self.command.root.args[self.back];
+            if self.accepts(arg) { return Ok(arg); }
+        }
+        Err(crate::parser::Missing {})
+    }
+}
+
+impl Command {
+    pub fn get_short_flag(&self) -> Result<u8, crate::parser::Missing> { self.root.flags.get_short() }
+    pub fn get_long_flag(&self) -> Result<&Text, crate::parser::Missing> { self.root.flags.get_long() }
+    pub fn get_name(&self) -> &Text { &self.root.name }
+    pub fn get_about(&self) -> Result<&Text, crate::parser::Missing> { present(&self.root.about) }
+    pub fn get_long_about(&self) -> Result<&Text, crate::parser::Missing> { present(&self.root.long_about) }
+    pub fn get_version(&self) -> Result<&Text, crate::parser::Missing> { present(&self.root.version) }
+    pub fn get_long_version(&self) -> Result<&Text, crate::parser::Missing> { present(&self.root.long_version) }
+    pub fn is_subcommand_required_set(&self) -> bool { self.root.required }
+    pub fn has_subcommands(&self) -> bool { self.len > 0 }
+    fn arguments(&self, kind: ArgumentKind) -> Arguments<'_> {
+        Arguments { command: self, front: 0, back: self.root.len, kind }
+    }
+    pub fn get_arguments(&self) -> Arguments<'_> { self.arguments(ArgumentKind::All) }
+    pub fn get_positionals(&self) -> Arguments<'_> { self.arguments(ArgumentKind::Positional) }
+    pub fn get_opts(&self) -> Arguments<'_> { self.arguments(ArgumentKind::Option) }
+}
+
+/// A borrowed view into a command tree. IDs are private and remain valid
+/// while the command is borrowed.
+#[derive(Copy, Drop)]
+pub struct Subcommand<'a> { tree: &'a Command, id: usize }
+
+#[derive(Drop)]
+pub struct Subcommands<'a> { tree: &'a Command, parent: usize, index: usize }
+
+impl<'a> Subcommands<'a> {
+    pub fn next(&mut self) -> Result<Subcommand<'a>, crate::parser::Missing> {
+        while self.index < self.tree.len {
+            let i = self.index;
+            self.index += 1;
+            if self.tree.children[i].parent == self.parent {
+                return Ok(Subcommand { tree: self.tree, id: i + 1 });
+            }
+        }
+        Err(crate::parser::Missing {})
+    }
+}
+
+impl<'a> Subcommand<'a> {
+    pub fn get_short_flag(&self) -> Result<u8, crate::parser::Missing> { self.tree.node(self.id).flags.get_short() }
+    pub fn get_long_flag(&self) -> Result<&Text, crate::parser::Missing> { self.tree.node(self.id).flags.get_long() }
+    pub fn get_display_order(&self) -> usize { self.tree.node(self.id).help.display }
+    pub fn get_name(&self) -> &'a Text { &self.tree.node(self.id).name }
+    pub fn has_subcommands(&self) -> bool { self.tree.has_children(self.id) }
+    pub fn get_subcommands(&self) -> Subcommands<'a> {
+        Subcommands { tree: self.tree, parent: self.id, index: 0 }
+    }
+    pub fn find_subcommand<const N: usize>(&self, name: &[u8; N]) -> Result<Subcommand<'a>, crate::parser::Missing> {
+        let mut iter = self.get_subcommands();
+        while let Ok(child) = iter.next() {
+            if child.tree.node(child.id).named(&Text::from(name)) { return Ok(child); }
+        }
+        Err(crate::parser::Missing {})
+    }
+}
+
+impl Command {
+    pub fn get_subcommands(&self) -> Subcommands<'_> {
+        Subcommands { tree: self, parent: 0, index: 0 }
+    }
+    pub fn find_subcommand<const N: usize>(&self, name: &[u8; N]) -> Result<Subcommand<'_>, crate::parser::Missing> {
+        let root = Subcommand { tree: self, id: 0 };
+        root.find_subcommand(name)
+    }
+}
+
+
+#[derive(Drop)]
+pub(crate) enum Child { Named(usize), Help, Unknown }
+
+#[derive(Copy, Drop)]
+pub(crate) enum LongMatch { Argument(usize), Help, Version, Unknown }
+
+
+#[derive(Copy, Drop)]
+pub(crate) struct Switches {
+    pub(crate) help: bool,
+    pub(crate) help_subcommand: bool,
+    pub(crate) version: bool,
+    has_version: bool,
+    pub(crate) infer: bool,
 }

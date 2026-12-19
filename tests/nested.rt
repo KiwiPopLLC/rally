@@ -19,6 +19,14 @@ fn tools() -> Command {
 }
 
 fn selected(app: &Command) -> u8 {
+    let mut children = app.get_subcommands();
+    match children.next() { Ok(c) => if !c.get_name().is(b"cats") { return 230; }, _ => return 231 }
+    let dogs = match children.next() { Ok(c) => c, _ => return 232 };
+    if !dogs.get_name().is(b"dogs") || !dogs.has_subcommands() { return 233; }
+    if let Ok(_) = children.next() { return 234; }
+    if let Ok(_) = app.find_subcommand(b"show") { return 235; }
+    let history = match dogs.find_subcommand(b"history") { Ok(c) => c, _ => return 236 };
+    if let Err(_) = history.find_subcommand(b"show") { return 237; }
     let m = match app.try_get_matches_from_with_env(b"tool -v dogs -vv show kiwi", b"LIMIT=12") {
         Ok(m) => m, _ => return 180,
     };
@@ -65,8 +73,8 @@ fn failures(app: &Command) -> u8 {
     }
     let mut help = [0u8; 256];
     let n = match app.render_subcommand_help(b"dogs history show", &mut help) { Ok(n) => n, _ => return 206 };
-    let want = b"Usage: tool dogs history show <id>\n  <id>\n  -h, --help  Print help\n";
-    if n != 67 { return 207; }
+    let want = b"Usage: tool dogs history show <id>\n\nArguments:\n  <id>  \n\nOptions:\n  -h, --help  Print help\n";
+    if n != 91 { return 207; }
     let mut i = 0usize;
     while i < n { if help[i] != want[i] { return 208; } i += 1; }
     let mut tiny = [7u8; 3];
@@ -90,10 +98,216 @@ fn bounds() -> u8 {
 }
 
 pub fn run() -> u8 {
+    let rc = command_flags(); if rc != 0 { return rc; }
+    let ext = external(); if ext != 0 { return ext; }
+    let rc = hidden(); if rc != 0 { return rc; }
+    let rc = inferred_options(); if rc != 0 { return rc; }
+    let code = aliases();
+    if code != 0 { return code; }
     let app = tools();
     let code = selected(&app);
     if code != 0 { return code; }
     let code = failures(&app);
     if code != 0 { return code; }
     bounds()
+}
+
+fn selected_install<const N: usize>(cmd: &Command, input: &[u8; N]) -> bool {
+    let m = match cmd.try_get_matches_from(input) { Ok(v) => v, _ => return false };
+    match m.subcommand_name() { Ok(n) => n.is(b"install"), _ => false }
+}
+
+fn contains<const N: usize>(out: &[u8; 512], n: usize, text: &[u8; N]) -> bool {
+    let mut i = 0usize;
+    while i + N <= n {
+        let mut j = 0usize;
+        while j < N && out[i + j] == text[j] { j += 1; }
+        if j == N { return true; }
+        i += 1;
+    }
+    false
+}
+
+fn aliases() -> u8 {
+    let cmd = Command::new(b"t").infer_subcommands(true)
+        .subcommand(Command::new(b"install").alias(b"add").visible_alias(b"setup")
+            .subcommand(Command::new(b"package").alias(b"pkg")))
+        .subcommand(Command::new(b"inspect").alias(b"info"));
+    if !cmd.is_infer_subcommands_set() { return 151; }
+    if !selected_install(&cmd, b"t add") || !selected_install(&cmd, b"t ad") { return 152; }
+    if !selected_install(&cmd, b"t se") || !selected_install(&cmd, b"t inst") { return 153; }
+    match cmd.try_get_matches_from(b"t in") {
+        Err(e) => match e.kind { ErrorKind::InvalidSubcommand => {}, _ => return 154 },
+        _ => return 155,
+    }
+    let m = match cmd.try_get_matches_from(b"t setup pac") { Ok(v) => v, _ => return 156 };
+    match m.command_at(2) { Ok((n, _)) => if !n.is(b"package") { return 157; }, _ => return 158 }
+    let sub = match cmd.find_subcommand(b"add") { Ok(s) => s, _ => return 159 };
+    if !sub.get_name().is(b"install") { return 160; }
+    if let Ok(_) = cmd.find_subcommand(b"inst") { return 161; }
+    if let Err(_) = sub.find_subcommand(b"pkg") { return 162; }
+    let mut out = [0u8; 512];
+    let n = match cmd.render_help(&mut out) { Ok(n) => n, _ => return 163 };
+    if !contains(&out, n, b"[alias: setup]") || contains(&out, n, b"add") { return 164; }
+    let n = match cmd.render_subcommand_help(b"add pkg", &mut out) { Ok(n) => n, _ => return 165 };
+    if !contains(&out, n, b"t install package") { return 166; }
+    let collision = Command::new(b"t").subcommand(Command::new(b"install").alias(b"add"))
+        .subcommand(Command::new(b"add"));
+    if let Ok(_) = collision.validate() { return 167; }
+    let exact = Command::new(b"t").infer_subcommands(true)
+        .subcommand(Command::new(b"inspect")).subcommand(Command::new(b"install").alias(b"in"));
+    if !selected_install(&exact, b"t in") { return 168; }
+    let strict = Command::new(b"t").subcommand(Command::new(b"install").alias(b"add"));
+    if selected_install(&strict, b"t ad") || !selected_install(&strict, b"t add") { return 169; }
+    0
+}
+
+fn inferred_options() -> u8 {
+    let cmd = Command::new(b"t").infer_long_args(true)
+        .arg(Arg::new(b"out").long(b"output").alias(b"outlier").visible_alias(b"write"))
+        .arg(Arg::new(b"other").long(b"other")).arg(Arg::new(b"opt").long(b"opt"))
+        .arg(Arg::new(b"option").long(b"option"))
+        .subcommand(Command::new(b"do").arg(Arg::new(b"sub").long(b"suboption")));
+    if !cmd.is_infer_long_args_set() { return 191; }
+    let m = match cmd.try_get_matches_from(b"t --out=x --opt y do --sub=z") { Ok(m) => m, _ => return 192 };
+    match m.get_one(b"out") { Ok(Value::Text(t)) => if !t.is(b"x") { return 193; }, _ => return 194 }
+    if !m.contains_id(b"opt") || m.contains_id(b"option") { return 195; }
+    let child = match m.subcommand_matches(b"do") { Ok(v) => v, _ => return 196 };
+    if !child.contains_id(b"sub") { return 197; }
+    match cmd.try_get_matches_from(b"t --wr x") { Ok(m) => if !m.contains_id(b"out") { return 198; }, _ => return 199 }
+    match cmd.try_get_matches_from(b"t --o x") {
+        Err(e) => match e.kind { ErrorKind::UnknownArgument => {}, _ => return 200 }, _ => return 201,
+    }
+    match cmd.try_get_matches_from(b"t --he=x") {
+        Err(e) => match e.kind { ErrorKind::TooManyValues => {}, _ => return 204 }, _ => return 205,
+    }
+    match cmd.try_get_matches_from(b"t --he") {
+        Err(e) => match e.kind { ErrorKind::DisplayHelp => 0, _ => 202 }, _ => 203,
+    }
+}
+
+fn hidden() -> u8 {
+    let token = Arg::new(b"token").long(b"secret").hide(true);
+    let file = Arg::new(b"file").long(b"file").default_value(b"private").hide_default_value(true);
+    if !token.is_hide_set() || !file.is_hide_default_value_set() { return 210; }
+    let child = Command::new(b"child").hide(true);
+    if !child.is_hide_set() { return 211; }
+    let cmd = Command::new(b"app").version(b"1")
+        .arg(Arg::new(b"h").short(b'h').long(b"help").action(ArgAction::SetTrue))
+        .arg(Arg::new(b"v").short(b'V').long(b"version").action(ArgAction::SetTrue))
+        .arg(token).arg(file).subcommand(child).disable_help_flag(true).disable_version_flag(true);
+    if !cmd.is_disable_help_flag_set() || !cmd.is_disable_version_flag_set() { return 212; }
+    let mut out = [0u8; 512];
+    let n = match cmd.render_help(&mut out) { Ok(n) => n, _ => return 213 };
+    if contains(&out, n, b"secret") || contains(&out, n, b"private") || contains(&out, n, b"child") { return 214; }
+    if contains(&out, n, b"Print help") || contains(&out, n, b"Print version") || contains(&out, n, b"COMMAND") { return 215; }
+    let m = match cmd.try_get_matches_from(b"app -hV --secret x child") { Ok(m) => m, _ => return 216 };
+    if !m.get_flag(b"h") || !m.get_flag(b"v") || !m.contains_id(b"token") { return 217; }
+    match m.get_one(b"file") { Ok(Value::Text(t)) => if !t.is(b"private") { return 218; }, _ => return 219 }
+    match cmd.try_get_matches_from(b"app child --help") {
+        Err(e) => match e.kind { ErrorKind::UnknownArgument => {}, _ => return 220 }, _ => return 221,
+    }
+    let m = match cmd.try_get_matches_from(b"app --help --version") { Ok(m) => m, _ => return 222 };
+    if !m.get_flag(b"h") || !m.get_flag(b"v") { return 223; }
+    0
+}
+
+fn external() -> u8 {
+    let cmd = Command::new(b"tool").allow_external_subcommands(true).subcommand_required(true)
+        .arg(Arg::new(b"verbose").short(b'v').global(true).action(ArgAction::SetTrue))
+        .subcommand(Command::new(b"install"));
+    if !cmd.is_allow_external_subcommands_set() { return 121; }
+    let m = match cmd.try_get_matches_from(b"tool -v other --help -- x") { Ok(v) => v, _ => return 122 };
+    let (name, args) = match m.subcommand() { Ok(v) => v, _ => return 123 };
+    if !name.is(b"other") || !args.get_flag(b"verbose") || !m.get_flag(b"verbose") { return 124; }
+    let mut tail = match args.get_raw(b"") { Ok(v) => v, _ => return 125 };
+    if tail.len() != 3 { return 126; }
+    match tail.next() { Ok(t) => if !t.is(b"--help") { return 127; }, _ => return 128 }
+    match tail.next_back() { Ok(t) => if !t.is(b"x") { return 129; }, _ => return 130 }
+    match tail.next() { Ok(t) => if !t.is(b"--") { return 131; }, _ => return 132 }
+    let m = match cmd.try_get_matches_from(b"tool other") { Ok(v) => v, _ => return 133 };
+    let args = match m.subcommand_matches(b"other") { Ok(a) => a, _ => return 134 };
+    if !args.contains_id(b"") { return 135; }
+    match args.get_raw(b"") { Ok(v) => if v.len() != 0 { return 136; }, _ => return 137 }
+    let m = match cmd.try_get_matches_from(b"tool install") { Ok(v) => v, _ => return 138 };
+    match m.subcommand_matches(b"install") {
+        Ok(args) => if args.contains_id(b"") { return 139; }, _ => return 140,
+    }
+    let m = match cmd.try_get_matches_from(b"tool -- install foo") { Ok(v) => v, _ => return 141 };
+    let args = match m.subcommand_matches(b"install") { Ok(v) => v, _ => return 142 };
+    match args.get_one(b"") { Ok(Value::Text(t)) => if !t.is(b"foo") { return 143; }, _ => return 144 }
+    match cmd.try_get_matches_from(b"tool --bad") {
+        Err(e) => match e.kind { ErrorKind::UnknownArgument => {}, _ => return 145 }, _ => return 146,
+    }
+    if let Ok(_) = cmd.try_get_matches_from(b"tool install other") { return 147; }
+    let argv = b"tool\0install-update\0two words\0\0";
+    let m = match cmd.try_get_matches_from_argv(argv, 31) { Ok(v) => v, _ => return 148 };
+    let args = match m.subcommand_matches(b"install-update") { Ok(v) => v, _ => return 149 };
+    let mut values = args.get_many(b"");
+    match values.next() { Ok(Value::Text(t)) => if !t.is(b"two words") { return 150; }, _ => return 151 }
+    match values.next() { Ok(Value::Text(t)) => if t.len() != 0 { return 152; }, _ => return 153 }
+    let plain = Command::new(b"tool").allow_external_subcommands(true).subcommand_required(true);
+    if let Err(_) = plain.try_get_matches_from(b"tool plugin") { return 154; }
+    match plain.try_get_matches_from(b"tool") {
+        Err(e) => match e.kind { ErrorKind::MissingSubcommand => {}, _ => return 155 }, _ => return 156,
+    }
+    match plain.try_get_matches_from(b"tool plugin 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25") {
+        Err(e) => match e.kind { ErrorKind::TooManyValues => 0, _ => 157 }, _ => 158,
+    }
+}
+
+fn command_flags() -> u8 {
+    let app = Command::new(b"pkg").infer_subcommands(true)
+        .arg(Arg::new(b"a").short(b'a').action(ArgAction::Count))
+        .subcommand(Command::new(b"query").short_flag(b'Q').long_flag(b"query")
+            .short_flag_alias(b'Q').long_flag_alias(b"query")
+            .visible_short_flag_alias(b'X').visible_long_flag_alias(b"list")
+            .short_flag_alias(b'Z').long_flag_alias(b"lookup")
+            .arg(Arg::new(b"c").short(b'c').action(ArgAction::Count))
+            .subcommand(Command::new(b"info").short_flag(b'I').arg(Arg::new(b"n").short(b'n'))))
+        .subcommand(Command::new(b"quiet").long_flag(b"quiet"));
+    let q = match app.find_subcommand(b"query") { Ok(q) => q, _ => return 1 };
+    match q.get_short_flag() { Ok(b'Q') => {}, _ => return 2 }
+    match q.get_long_flag() { Ok(v) => if !v.is(b"query") { return 3; }, _ => return 4 }
+    let m = match app.try_get_matches_from(b"pkg -Qcc") { Ok(m) => m, _ => return 5 };
+    match m.subcommand_matches(b"query") { Ok(q) => if q.get_count(b"c") != 2 { return 6; }, _ => return 7 }
+    let m = match app.try_get_matches_from(b"pkg -aX -c") { Ok(m) => m, _ => return 8 };
+    if m.get_count(b"a") != 1 { return 9; }
+    match m.subcommand_matches(b"query") { Ok(q) => if q.get_count(b"c") != 1 { return 10; }, _ => return 11 }
+    let m = match app.try_get_matches_from(b"pkg -ZIn42") { Ok(m) => m, _ => return 12 };
+    let info = match m.subcommand_matches(b"query info") { Ok(q) => q, _ => return 13 };
+    match info.get_one(b"n") { Ok(Value::Text(v)) => if !v.is(b"42") { return 14; }, _ => return 15 }
+    if let Err(_) = app.try_get_matches_from(b"pkg --que -c") { return 16; }
+    if let Err(_) = app.try_get_matches_from(b"pkg --lis -c") { return 17; }
+    if let Err(_) = app.try_get_matches_from(b"pkg --lookup -c") { return 18; }
+    if let Err(_) = app.try_get_matches_from(b"pkg --query=abc") { return 19; }
+    if let Ok(_) = app.try_get_matches_from(b"pkg --qu") { return 20; }
+    if let Ok(_) = app.try_get_matches_from(b"pkg -- --query") { return 21; }
+    if let Ok(_) = app.try_get_matches_from(b"pkg -aQc") { return 22; }
+    match app.try_get_matches_from(b"pkg -Qz") {
+        Err(e) => if e.offset != 6 || !e.command.is(b"query") { return 23; }, _ => return 24,
+    }
+    match app.try_get_matches_from(b"pkg -Qh") {
+        Err(e) => match e.kind { ErrorKind::DisplayHelp => if !e.command.is(b"query") { return 25; }, _ => return 26 },
+        _ => return 27,
+    }
+    let mut out = [0u8; 512];
+    let n = match app.render_help(&mut out) { Ok(n) => n, _ => return 28 };
+    if !contains(&out, n, b"query, -Q, --query") || !contains(&out, n, b"[aliases: -X, --list]")
+        || contains(&out, n, b"lookup") { return 29; }
+    let n = match app.render_subcommand_help(b"query", &mut out) { Ok(n) => n, _ => return 30 };
+    if !contains(&out, n, b"pkg {query|--query|-Q}") { return 31; }
+    let exclusive = Command::new(b"pkg").args_conflicts_with_subcommands(true)
+        .arg(Arg::new(b"a").short(b'a').action(ArgAction::Count))
+        .subcommand(Command::new(b"query").short_flag(b'Q').long_flag(b"query"));
+    match exclusive.try_get_matches_from(b"pkg -aQ") {
+        Err(e) => match e.kind { ErrorKind::ArgumentConflict => {}, _ => return 35 }, _ => return 36,
+    }
+    match exclusive.try_get_matches_from(b"pkg -a --query") {
+        Err(e) => match e.kind { ErrorKind::ArgumentConflict => {}, _ => return 37 }, _ => return 38,
+    }
+    if let Ok(_) = app.subcommand(Command::new(b"again").short_flag(b'X')).validate() { return 32; }
+    if let Ok(_) = Command::new(b"pkg").subcommand(Command::new(b"x").long_flag(b"list")).arg(Arg::new(b"other").long(b"list")).validate() { return 33; }
+    if let Ok(_) = Command::new(b"pkg").subcommand(Command::new(b"bad").short_flag(b'h')).validate() { return 34; }
+    0
 }

@@ -1,5 +1,5 @@
 //! Keep typed values and their original byte offsets, including repeated values.
-use crate::builder::{Arg, ArgAction, Spec, Text, ValueParser};
+use crate::builder::{Arg, ArgAction, DefaultValues, Spec, Text, Trigger, ValueParser};
 use crate::error::{Error, ErrorKind};
 use crate::Word;
 
@@ -13,37 +13,153 @@ pub enum ValueSource { CommandLine, EnvVariable, DefaultValue }
 pub struct Missing {}
 
 #[derive(Copy, Drop)]
-struct Hit { id: Text, value: Value, source: ValueSource, offset: usize }
+struct Hit { vacant: bool, prior_count: bool, rank: u8, fold_case: bool, raw: Text, first: bool, id: Text, value: Value, source: ValueSource, offset: usize }
 
 #[derive(Copy, Drop)]
-pub struct Matches { hits: [Hit; 24], len: usize }
+pub struct Matches { empty_id: Text, pub(crate) external: bool, pub(crate) override_self: bool, hits: [Hit; 120], len: usize }
 
 #[derive(Drop)]
-pub struct Values<'a> { matches: &'a Matches, key: Text, index: usize }
+pub struct Values<'a> { matches: &'a Matches, key: Text, index: usize, back: usize }
 
 impl<'a> Values<'a> {
-    pub fn next(&mut self) -> Result<&'a Value, Missing> {
-        while self.index < self.matches.len {
-            let i = self.index;
-            self.index += 1;
-            if self.key.same(&self.matches.hits[i].id) { return Ok(&self.matches.hits[i].value); }
+    pub fn len(&self) -> usize {
+        let mut i = self.index;
+        let mut n = 0usize;
+        while i < self.back {
+            if !self.matches.hits[i].vacant && self.key.same(&self.matches.hits[i].id) { n += 1; }
+            i += 1;
+        }
+        n
+    }
+
+    fn back_hit(&mut self) -> Result<&'a Hit, Missing> {
+        while self.index < self.back {
+            self.back -= 1;
+            let hit = &self.matches.hits[self.back];
+            if !hit.vacant && self.key.same(&hit.id) { return Ok(hit); }
         }
         Err(Missing {})
+    }
+
+    fn front_hit(&mut self) -> Result<&'a Hit, Missing> {
+        while self.index < self.back {
+            let i = self.index;
+            self.index += 1;
+            if !self.matches.hits[i].vacant && self.key.same(&self.matches.hits[i].id) { return Ok(&self.matches.hits[i]); }
+        }
+        Err(Missing {})
+    }
+
+    pub fn next(&mut self) -> Result<&'a Value, Missing> {
+        match self.front_hit() { Ok(h) => Ok(&h.value), Err(e) => Err(e) }
+    }
+
+    pub fn next_back(&mut self) -> Result<&'a Value, Missing> {
+        match self.back_hit() { Ok(h) => Ok(&h.value), Err(e) => Err(e) }
     }
 }
 
 #[derive(Drop)]
 pub struct ArgMatches {
-    pub(crate) levels: [Matches; 9],
-    pub(crate) names: [Text; 9],
+    pub(crate) levels: [Matches; 10],
+    pub(crate) names: [Text; 10],
     pub(crate) depth: usize,
 }
 
 impl ArgMatches {
     pub(crate) fn new(name: Text) -> ArgMatches {
-        let mut names = [Text::empty(); 9];
+        let mut names = [Text::empty(); 10];
         names[0] = name;
-        ArgMatches { levels: [Matches::new(); 9], names, depth: 0 }
+        ArgMatches { levels: [Matches::new(); 10], names, depth: 0 }
+    }
+
+    // Resolve command-line occurrences before applying the environment or
+    // defaults. Append and Count keep all hits from the deepest explicit level.
+    pub(crate) fn propagate(&mut self, cmd: &crate::builder::Command, path: &[usize; 9])
+        -> Result<(), Error> {
+        let mut owner = 0usize;
+        while owner < self.depth {
+            let spec = cmd.node(path[owner]);
+            let mut i = 0usize;
+            while i < spec.len {
+                let arg = &spec.args[i];
+                i += 1;
+                if !arg.shared || arg.inherited { continue; }
+                let mut last = owner;
+                let mut source = owner;
+                while last < self.depth {
+                    let child = cmd.node(path[last + 1]);
+                    let mut j = 0usize;
+                    while j < child.len && !child.args[j].id.same(&arg.id) { j += 1; }
+                    if j == child.len || !child.args[j].inherited { break; }
+                    last += 1;
+                    if self.levels[last].explicit(&arg.id) { source = last; }
+                }
+                if last == owner || !self.levels[source].explicit(&arg.id) { continue; }
+                let mut level = owner;
+                while level <= last {
+                    if level != source {
+                        let dst = &mut self.levels[level];
+                        dst.discard(&arg.id);
+                    }
+                    level += 1;
+                }
+                let mut h = 0usize;
+                while h < self.levels[source].len {
+                    let hit = self.levels[source].hits[h];
+                    h += 1;
+                    if !hit.id.same(&arg.id) { continue; }
+                    level = owner;
+                    while level <= last {
+                        if level != source {
+                            let dst = &mut self.levels[level];
+                            // Later global replacements may still remove old hits.
+                            // Use the empty group area until all winners are known.
+                            if dst.len >= 120 {
+                                return Err(cmd.node(path[level]).error(ErrorKind::TooManyValues, hit.offset, hit.id));
+                            }
+                            dst.hits[dst.len] = hit;
+                            dst.len += 1;
+                        }
+                        level += 1;
+                    }
+                }
+            }
+            owner += 1;
+        }
+        let mut level = 0usize;
+        while level <= self.depth {
+            if self.levels[level].len > 24 {
+                let excess = self.levels[level].hits[24];
+                return Err(cmd.node(path[level]).error(ErrorKind::TooManyValues, excess.offset, excess.id));
+            }
+            level += 1;
+        }
+        Ok(())
+    }
+
+    // An external command has no Spec. Only propagate globals after all
+    // known levels have resolved their defaults and environment values.
+    pub(crate) fn finish_external(&mut self, spec: &Spec) -> Result<(), Error> {
+        let mut i = 0usize;
+        let level = self.depth + 1;
+        while i < self.levels[self.depth].len {
+            let hit = self.levels[self.depth].hits[i];
+            let mut j = 0usize;
+            while j < spec.len {
+                if spec.args[j].shared && spec.args[j].id.same(&hit.id) {
+                    let dst = &mut self.levels[level];
+                    if dst.len >= 24 { return Err(spec.error(ErrorKind::TooManyValues, hit.offset, hit.id)); }
+                    dst.hits[dst.len] = hit;
+                    dst.len += 1;
+                    break;
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        self.depth = level;
+        Ok(())
     }
 
     pub fn root(&self) -> &Matches { &self.levels[0] }
@@ -93,21 +209,39 @@ impl ArgMatches {
 
 impl Matches {
     fn new() -> Matches {
-        let empty = Hit { id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
-        Matches { hits: [empty; 24], len: 0 }
+        let empty = Hit { vacant: false, prior_count: false, rank: 0, fold_case: false, raw: Text::empty(), first: true, id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
+        Matches { empty_id: Text::empty(), external: false, override_self: false, hits: [empty; 120], len: 0 }
+    }
+
+    pub(crate) fn forward(&mut self, spec: &Spec, value: Text, offset: usize) -> Result<(), Error> {
+        if !value.valid() { return Err(spec.error(ErrorKind::TooLong, offset, Text::empty())); }
+        if self.len >= 24 { return Err(spec.error(ErrorKind::TooManyValues, offset, Text::empty())); }
+        self.hits[self.len] = Hit { vacant: false, prior_count: false, rank: 0, fold_case: false, raw: value, first: self.len == 0,
+            id: Text::empty(), value: Value::Text(value), source: ValueSource::CommandLine, offset };
+        self.len += 1;
+        Ok(())
     }
 
     pub(crate) fn find(&self, id: &Text) -> Result<usize, Missing> {
+        self.find_hit(id, false)
+    }
+
+    fn first_value(&self, id: &Text) -> Result<usize, Missing> {
+        self.find_hit(id, true)
+    }
+
+    fn find_hit(&self, id: &Text, require_value: bool) -> Result<usize, Missing> {
         let mut i = 0usize;
         while i < self.len {
-            if self.hits[i].id.same(id) { return Ok(i); }
+            let hit = &self.hits[i];
+            if (!require_value || !hit.vacant) && !hit.prior_count && hit.id.same(id) { return Ok(i); }
             i += 1;
         }
         Err(Missing {})
     }
 
     pub(crate) fn lookup(&self, id: &Text) -> Result<(&Value, usize), Missing> {
-        match self.find(id) {
+        match self.first_value(id) {
             Ok(i) => Ok((&self.hits[i].value, self.hits[i].offset)),
             Err(e) => Err(e),
         }
@@ -121,18 +255,19 @@ impl Matches {
     }
 
     pub fn contains_id<const N: usize>(&self, id: &[u8; N]) -> bool {
+        if N == 0 && self.external { return true; }
         match self.find(&Text::from(id)) { Ok(_) => true, Err(_) => false }
     }
 
     pub fn get_one<const N: usize>(&self, id: &[u8; N]) -> Result<&Value, Missing> {
-        match self.find(&Text::from(id)) {
+        match self.first_value(&Text::from(id)) {
             Ok(i) => Ok(&self.hits[i].value),
             Err(e) => Err(e),
         }
     }
 
     pub fn get_many<const N: usize>(&self, id: &[u8; N]) -> Values<'_> {
-        Values { matches: self, key: Text::from(id), index: 0 }
+        Values { matches: self, key: Text::from(id), index: 0, back: self.len }
     }
 
     pub fn get_flag<const N: usize>(&self, id: &[u8; N]) -> bool {
@@ -144,13 +279,15 @@ impl Matches {
     }
 
     pub fn index_of<const N: usize>(&self, id: &[u8; N]) -> Result<usize, Missing> {
-        if let Ok(i) = self.find(&Text::from(id)) {
+        if let Ok(i) = self.first_value(&Text::from(id)) {
+            if self.hits[i].rank % 2 == 1 { return Err(Missing {}); }
             if let ValueSource::CommandLine = self.hits[i].source { return Ok(self.hits[i].offset); }
         }
         Err(Missing {})
     }
 
     pub fn value_source<const N: usize>(&self, id: &[u8; N]) -> Result<ValueSource, Missing> {
+        if N == 0 && self.external { return Ok(ValueSource::CommandLine); }
         match self.find(&Text::from(id)) {
             Ok(i) => Ok(self.hits[i].source),
             Err(e) => Err(e),
@@ -159,18 +296,71 @@ impl Matches {
 
     fn insert(&mut self, spec: &Spec, arg: &Arg, offset: usize, value: Value, source: ValueSource) -> Result<(), Error> {
         if self.len >= 24 { return Err(spec.error(ErrorKind::TooManyValues, offset, arg.id)); }
-        self.hits[self.len] = Hit { id: arg.id, value, source, offset };
+        self.hits[self.len] = Hit { vacant: false, prior_count: false, rank: 0, fold_case: arg.fold_case, raw: spelling(value), first: true, id: arg.id, value, source, offset };
         self.len += 1;
         Ok(())
     }
 
-    pub(crate) fn flag(&mut self, spec: &Spec, arg: &Arg, offset: usize) -> Result<(), Error> {
+    // Eliminate entire occurrences, including all delimiter-separated values.
+    // Append and Count accumulate on repetition even with args_override_self.
+    fn resolve_overrides(&mut self, spec: &Spec, arg: &Arg) {
+        let mut i = 0usize;
+        while i < spec.len {
+            let other = &spec.args[i];
+            i += 1;
+            if arg.id.same(&other.id) {
+                if arg.positional() || !(self.override_self || arg.overrides(&arg.id)) { continue; }
+                match arg.action { ArgAction::Count | ArgAction::Append => continue, _ => {} }
+            } else if !arg.overrides(&other.id) && !other.overrides(&arg.id) { continue; }
+            self.discard(&other.id);
+        }
+    }
+
+    fn discard(&mut self, id: &Text) {
+        let mut write = 0usize;
+        let mut read = 0usize;
+        while read < self.len {
+            if !self.hits[read].id.same(id) {
+                self.hits[write] = self.hits[read];
+                write += 1;
+            }
+            read += 1;
+        }
+        self.len = write;
+    }
+
+    fn waived(&self, spec: &Spec, arg: &Arg) -> bool {
+        let mut i = 0usize;
+        while i < spec.len {
+            let other = &spec.args[i];
+            if (arg.overrides(&other.id) || other.overrides(&arg.id)
+                || arg.conflicts(&other.id) || other.conflicts(&arg.id))
+                && self.explicit(&other.id) { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    pub(crate) fn flag(&mut self, spec: &Spec, arg: &Arg, offset: usize, long: bool) -> Result<(), Error> {
+        match arg.action {
+            ArgAction::Help => return Err(spec.display(ErrorKind::DisplayHelp, offset, arg.id, long)),
+            ArgAction::HelpShort => return Err(spec.display(ErrorKind::DisplayHelp, offset, arg.id, false)),
+            ArgAction::HelpLong => return Err(spec.display(ErrorKind::DisplayHelp, offset, arg.id, true)),
+            ArgAction::Version => return Err(spec.display(ErrorKind::DisplayVersion, offset, arg.id, long)),
+            _ => {},
+        }
+        self.resolve_overrides(spec, arg);
         if let Ok(i) = self.find(&arg.id) {
             if let ArgAction::Count = arg.action {
                 if let Value::U32(count) = self.hits[i].value {
                     if count == 4294967295 { return Err(spec.error(ErrorKind::TooManyValues, offset, arg.id)); }
-                    self.hits[i].value = Value::U32(count + 1);
-                    return Ok(());
+                    // Clap replaces the counter at its latest position, but
+                    // its groups retain one member ID per occurrence.
+                    let mut group = 0usize;
+                    while group < spec.group_count && !spec.groups[group].has(&arg.id) { group += 1; }
+                    if group < spec.group_count { self.hits[i].prior_count = true; }
+                    else { self.discard(&arg.id); }
+                    return self.insert(spec, arg, offset, Value::U32(count + 1), ValueSource::CommandLine);
                 }
             }
             return Err(spec.error(ErrorKind::ArgumentConflict, offset, arg.id));
@@ -184,14 +374,46 @@ impl Matches {
         self.insert(spec, arg, offset, value, ValueSource::CommandLine)
     }
 
+    // Preserve an empty occurrence for presence, conflicts and grouped
+    // iteration. Flat iterators only see values actually supplied or inferred.
+    pub(crate) fn missing(&mut self, spec: &Spec, arg: &Arg, offset: usize) -> Result<(), Error> {
+        if let Err(e) = self.begin(spec, arg, offset, ValueSource::CommandLine) { return Err(e); }
+        if !arg.missing.is_empty() {
+            let start = self.len;
+            if let Err(e) = self.add_defaults(spec, arg, &arg.missing, ValueSource::CommandLine) {
+                return Err(spec.error(e.kind, offset, arg.id));
+            }
+            let mut i = start;
+            while i < self.len { self.hits[i].offset = offset; i += 1; }
+        } else {
+            if let Err(e) = self.insert(spec, arg, offset, Value::Bool(false), ValueSource::CommandLine) {
+                return Err(e);
+            }
+            self.hits[self.len - 1].vacant = true;
+        }
+        Ok(())
+    }
+
     pub(crate) fn values<const N: usize>(
         &mut self, spec: &Spec, arg: &Arg, input: &[u8; N], word: &Word, source: ValueSource
     ) -> Result<(), Error> {
+        if let Err(e) = self.begin(spec, arg, word.start, source) { return Err(e); }
+        self.add_word(spec, arg, input, word, source, true)
+    }
+
+    fn begin(&mut self, spec: &Spec, arg: &Arg, offset: usize, source: ValueSource) -> Result<(), Error> {
+        if let ValueSource::CommandLine = source { self.resolve_overrides(spec, arg); }
         if let ArgAction::Set = arg.action {
             if self.explicit(&arg.id) {
-                return Err(spec.error(ErrorKind::ArgumentConflict, word.start, arg.id));
+                return Err(spec.error(ErrorKind::ArgumentConflict, offset, arg.id));
             }
         }
+        Ok(())
+    }
+
+    pub(crate) fn add_word<const N: usize>(
+        &mut self, spec: &Spec, arg: &Arg, input: &[u8; N], word: &Word, source: ValueSource, first: bool,
+    ) -> Result<(), Error> {
         let mut start = word.start;
         loop {
             let mut end = start;
@@ -201,6 +423,8 @@ impl Matches {
                 Err(e) => return Err(e),
             };
             if let Err(e) = self.insert(spec, arg, start, value, source) { return Err(e); }
+            self.hits[self.len - 1].raw = Text::read(input, start, end);
+            self.hits[self.len - 1].first = first && start == word.start;
             if end == word.end { return Ok(()); }
             start = end + 1;
         }
@@ -294,26 +518,151 @@ impl Matches {
         Ok(())
     }
 
-    pub(crate) fn finish(&mut self, spec: &Spec, end: usize) -> Result<(), Error> {
+    // clap compares the original explicit spelling, even for typed parsers.
+    fn matches_raw(&self, id: &Text, value: &Text) -> bool {
+        let mut i = 0usize;
+        while i < self.len {
+            let hit = &self.hits[i];
+            i += 1;
+            if let ValueSource::DefaultValue = hit.source { continue; }
+            if !hit.vacant && id.same(&hit.id) && value.compare(&hit.raw, hit.fold_case) { return true; }
+        }
+        false
+    }
+
+    // Conditional defaults see earlier defaults in definition order, while
+    // conditional requirements use explicit input only.
+    // A list is one occurrence. Expand each raw item independently so
+    // a delimiter at either end still produces an empty value.
+    fn add_defaults(&mut self, spec: &Spec, arg: &Arg, values: &DefaultValues, source: ValueSource) -> Result<(), Error> {
+        let mut i = 0usize;
+        while i < values.len() {
+            let value = match values.get(i) {
+                Ok(v) => v, Err(_) => return Err(spec.error(ErrorKind::InvalidDefinition, 0, arg.id)),
+            };
+            let word = Word { start: 0, end: value.len };
+            if let Err(e) = self.add_word(spec, arg, &value.bytes, &word, source, i == 0) { return Err(e); }
+            i += 1;
+        }
+        Ok(())
+    }
+
+    fn default_for(&self, arg: &Arg) -> DefaultValues {
+        let mut i = 0usize;
+        while i < arg.condition_count {
+            let c = &arg.conditions[i];
+            if let Trigger::DefaultIf(present, default) = c.trigger {
+                let mut j = 0usize;
+                while j < self.len {
+                    let hit = &self.hits[j];
+                    if hit.id.same(&c.id) && (present || (!hit.vacant && hit.raw.same(&c.value))) { return default; }
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+        arg.default
+    }
+
+    fn needed(&self, arg: &Arg) -> bool {
+        let mut all_required = false;
+        let mut all_match = true;
+        let mut all_unless = false;
+        let mut all_present = true;
+        let mut unless = false;
+        let mut exempt = false;
+        let mut i = 0usize;
+        while i < arg.condition_count {
+            let c = &arg.conditions[i];
+            match c.trigger {
+                Trigger::RequiredIf => if self.matches_raw(&c.id, &c.value) { return true; },
+                Trigger::RequiredAll => {
+                    all_required = true;
+                    if !self.matches_raw(&c.id, &c.value) { all_match = false; }
+                },
+                Trigger::UnlessAll => {
+                    all_unless = true;
+                    if !self.explicit(&c.id) { all_present = false; }
+                },
+                Trigger::Unless => {
+                    unless = true;
+                    if self.explicit(&c.id) { exempt = true; }
+                },
+                Trigger::RequiresIf | Trigger::DefaultIf(_, _) => {},
+            }
+            i += 1;
+        }
+        arg.required || (all_required && all_match)
+            || ((unless || all_unless) && !exempt && !(all_unless && all_present))
+    }
+
+    pub(crate) fn finish(&mut self, spec: &Spec, end: usize, child: bool) -> Result<(), Error> {
+        // Count explicit IDs before synthesizing flag and value defaults.
+        let mut count = 0usize;
+        let mut exclusive = spec.len;
+        let mut k = 0usize;
+        while k < spec.len {
+            let arg = &spec.args[k];
+            if self.explicit(&arg.id) {
+                count += 1;
+                if arg.exclusive { exclusive = k; }
+            }
+            k += 1;
+        }
+        if !child && count == 0 && spec.help_if_empty {
+            return Err(spec.error(ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand, end, Text::empty()));
+        }
+        if !child && spec.required {
+            return Err(spec.error(ErrorKind::MissingSubcommand, end, Text::empty()));
+        }
+        if exclusive < spec.len && count > 1 {
+            let id = spec.args[exclusive].id;
+            if let Ok(i) = self.find(&id) {
+                return Err(spec.error(ErrorKind::ArgumentConflict, self.hits[i].offset, id));
+            }
+        }
+        let check_groups = !child || !(spec.negate_requirements || spec.args_conflict);
+        let check_args = check_groups && exclusive == spec.len;
         let mut i = 0usize;
         while i < spec.len {
             let arg = &spec.args[i];
             if let Ok(index) = self.find(&arg.id) {
                 let offset = self.hits[index].offset;
-                if arg.conflict.len != 0 && self.explicit(&arg.conflict) {
-                    return Err(spec.error(ErrorKind::ArgumentConflict, offset, arg.id));
+                let mut k = 0usize;
+                while k < 4 && arg.conflict[k].len > 0 {
+                    if self.explicit(&arg.conflict[k]) {
+                        return Err(spec.error(ErrorKind::ArgumentConflict, offset, arg.id));
+                    }
+                    k += 1;
                 }
-                if arg.dependency.len != 0 && !self.explicit(&arg.dependency) {
-                    return Err(spec.error(ErrorKind::MissingRequiredArgument, offset, arg.dependency));
+                k = 0;
+                while check_args && k < 4 && arg.dependency[k].len > 0 {
+                    if !self.explicit(&arg.dependency[k]) {
+                        return Err(spec.error(ErrorKind::MissingRequiredArgument, offset, arg.dependency[k]));
+                    }
+                    k += 1;
                 }
-            } else if arg.required {
+                let mut j = 0usize;
+                while check_args && j < arg.condition_count {
+                    let c = &arg.conditions[j];
+                    if let Trigger::RequiresIf = c.trigger {
+                        if self.matches_raw(&arg.id, &c.value) && !self.explicit(&c.id) {
+                            return Err(spec.error(ErrorKind::MissingRequiredArgument, offset, c.id));
+                        }
+                    }
+                    j += 1;
+                }
+            } else if check_args && self.needed(arg) && !self.waived(spec, arg) {
                 return Err(spec.error(ErrorKind::MissingRequiredArgument, end, arg.id));
-            } else if arg.has_default {
-                let word = Word { start: 0, end: arg.default.len };
-                if let Err(e) = self.values(spec, arg, &arg.default.bytes, &word, ValueSource::DefaultValue) {
-                    return Err(spec.error(ErrorKind::InvalidDefinition, e.offset, arg.id));
-                }
             } else {
+                let values = self.default_for(arg);
+                if !values.is_empty() {
+                    if let Err(e) = self.add_defaults(spec, arg, &values, ValueSource::DefaultValue) {
+                        return Err(e);
+                    }
+                    i += 1;
+                    continue;
+                }
                 let default = match arg.action {
                     ArgAction::SetTrue => Value::Bool(false),
                     ArgAction::SetFalse => Value::Bool(true),
@@ -324,15 +673,67 @@ impl Matches {
             }
             i += 1;
         }
+        // Up to 24 ordinary hits plus one per occurrence for each of
+        // four groups. A delimited word contributes only its first value.
+        // Even ranks retain the original argument order after removal.
+        // Odd ranks insert each selected group after its first member.
+        let ordinary = self.len;
+        let mut at = 0usize;
+        while at < ordinary {
+            self.hits[at].rank = (2 * at) as u8;
+            at += 1;
+        }
+        let mut group = 0usize;
+        while group < spec.group_count {
+            let g = &spec.groups[group];
+            let before = self.len;
+            let mut chosen = Text::empty();
+            let mut j = 0usize;
+            while j < ordinary {
+                let hit = self.hits[j];
+                if hit.first && g.has(&hit.id) && self.explicit(&hit.id) {
+                    if !g.multiple && self.len != before && !chosen.same(&hit.id) {
+                        return Err(spec.error(ErrorKind::ArgumentConflict, hit.offset, hit.id));
+                    }
+                    chosen = hit.id;
+                    self.hits[self.len] = Hit { vacant: false, prior_count: false, rank: hit.rank + 1, fold_case: false, raw: hit.id, first: true, id: g.id, value: Value::Text(hit.id),
+                        source: hit.source, offset: hit.offset };
+                    self.len += 1;
+                }
+                j += 1;
+            }
+            if before == self.len {
+                if check_groups && g.required { return Err(spec.error(ErrorKind::MissingRequiredArgument, end, g.id)); }
+            } else {
+                let offset = self.hits[before].offset;
+                if g.conflict.len != 0 && self.explicit(&g.conflict) {
+                    return Err(spec.error(ErrorKind::ArgumentConflict, offset, g.id));
+                }
+                if check_args && g.dependency.len != 0 && !self.explicit(&g.dependency) {
+                    return Err(spec.error(ErrorKind::MissingRequiredArgument, offset, g.dependency));
+                }
+            }
+            group += 1;
+        }
+        let mut write = 0usize;
+        let mut read = 0usize;
+        while read < self.len {
+            if !self.hits[read].prior_count {
+                if read != write { self.hits[write] = self.hits[read]; }
+                write += 1;
+            }
+            read += 1;
+        }
+        self.len = write;
         Ok(())
     }
 }
 
 /// Validate even defaults that are overridden on this invocation.
-pub(crate) fn validate_default(spec: &Spec, arg: &Arg) -> Result<(), Error> {
+pub(crate) fn validate_defaults(spec: &Spec, arg: &Arg, values: &DefaultValues) -> Result<(), Error> {
+    if values.is_empty() { return Ok(()); }
     let mut check = Matches::new();
-    let word = Word { start: 0, end: arg.default.len };
-    match check.values(spec, arg, &arg.default.bytes, &word, ValueSource::DefaultValue) {
+    match check.add_defaults(spec, arg, values, ValueSource::DefaultValue) {
         Ok(()) => Ok(()),
         Err(e) => Err(spec.error(ErrorKind::InvalidDefinition, e.offset, arg.id)),
     }
@@ -344,6 +745,25 @@ fn fits(value: u32, digit: u32) -> bool
     ensures { result ≡ true ↔ value * 10 + digit ≤ 4294967295 }
 {
     value <= (4294967295 - digit) / 10
+}
+
+fn spelling(value: Value) -> Text {
+    match value {
+        Value::Text(t) => t,
+        Value::Bool(b) => if b { Text::from(b"true") } else { Text::from(b"false") },
+        Value::U32(n) => {
+            let mut bytes = [0u8; 10];
+            let mut cursor = 10usize;
+            let mut rest = n;
+            loop {
+                cursor -= 1;
+                bytes[cursor] = 48 + (rest % 10) as u8;
+                rest = rest / 10;
+                if rest == 0 { break; }
+            }
+            Text::read(&bytes, cursor, 10)
+        }
+    }
 }
 
 fn parse<const N: usize>(
@@ -373,16 +793,381 @@ fn parse<const N: usize>(
             if text.is(b"false") || text.is(b"0") { return Ok(Value::Bool(false)); }
             Err(spec.error(ErrorKind::InvalidValue, start, arg.id))
         },
+        ValueParser::Choices(table) => {
+            let mut options = table.possible_values();
+            while let Ok(choice) = options.next_value() {
+                if choice.accepts(&text, arg.fold_case) { return Ok(Value::Text(text)); }
+            }
+            Err(spec.error(ErrorKind::InvalidValue, start, arg.id))
+        },
         ValueParser::OneOf(choices) => {
             let mut i = 0usize;
             while i < choices.len {
                 let mut j = i;
                 while j < choices.len && choices.bytes[j] != b',' { j += 1; }
-                if text.matches(&choices.bytes, &Word { start: i, end: j }) { return Ok(Value::Text(text)); }
+                if text.compare(&Text::read(&choices.bytes, i, j), arg.fold_case) { return Ok(Value::Text(text)); }
                 i = j + 1;
             }
             Err(spec.error(ErrorKind::InvalidValue, start, arg.id))
         },
         _ => Err(spec.error(ErrorKind::InvalidDefinition, start, arg.id)),
+    }
+}
+
+/// Values moved out of a match, in command-line order.
+#[derive(Drop)]
+pub struct RemovedValues {
+    values: [Value; 24],
+    front: usize,
+    back: usize,
+}
+
+impl RemovedValues {
+    pub fn len(&self) -> usize { self.back - self.front }
+
+    pub fn next(&mut self) -> Result<Value, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.front += 1;
+        Ok(self.values[self.front - 1])
+    }
+
+    pub fn next_back(&mut self) -> Result<Value, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.back -= 1;
+        Ok(self.values[self.back])
+    }
+}
+
+impl Matches {
+    pub fn remove_many<const N: usize>(&mut self, id: &[u8; N]) -> Result<RemovedValues, Missing> {
+        match self.remove_occurrences(id) {
+            Ok(groups) => Ok(groups.values),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn remove_occurrences<const N: usize>(&mut self, id: &[u8; N]) -> Result<RemovedOccurrences, Missing> {
+        let key = Text::from(id);
+        let mut out = RemovedOccurrences {
+            values: RemovedValues { values: [Value::Bool(false); 24], front: 0, back: 0 },
+            starts: [0usize; 25], front: 0, back: 0,
+        };
+        let mut i = 0usize;
+        let mut removed = 0usize;
+        while i < self.len {
+            let hit = self.hits[i];
+            if hit.id.same(&key) {
+                removed += 1;
+                if hit.first {
+                    out.starts[out.back] = out.values.back;
+                    out.back += 1;
+                }
+                if !hit.vacant {
+                    out.values.values[out.values.back] = hit.value;
+                    out.values.back += 1;
+                }
+            } else {
+                self.hits[i - removed] = hit;
+            }
+            i += 1;
+        }
+        if N == 0 && self.external {
+            self.external = false;
+            if out.back == 0 { out.back = 1; }
+        }
+        if out.back == 0 { return Err(Missing {}); }
+        out.starts[out.back] = out.values.back;
+        self.len -= removed;
+        Ok(out)
+    }
+
+    pub fn remove_one<const N: usize>(&mut self, id: &[u8; N]) -> Result<Value, Missing> {
+        match self.remove_many(id) {
+            Ok(mut values) => values.next(),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl ArgMatches {
+    pub fn remove_one<const N: usize>(&mut self, id: &[u8; N]) -> Result<Value, Missing> {
+        self.levels[0].remove_one(id)
+    }
+
+    pub fn remove_many<const N: usize>(&mut self, id: &[u8; N]) -> Result<RemovedValues, Missing> {
+        self.levels[0].remove_many(id)
+    }
+}
+
+/// Byte offsets of explicit command-line occurrences in input order.
+#[derive(Drop)]
+pub struct Indices { offsets: [usize; 24], front: usize, back: usize }
+impl Indices {
+    pub fn len(&self) -> usize { self.back - self.front }
+    pub fn next(&mut self) -> Result<usize, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.front += 1;
+        Ok(self.offsets[self.front - 1])
+    }
+    pub fn next_back(&mut self) -> Result<usize, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.back -= 1;
+        Ok(self.offsets[self.back])
+    }
+}
+impl Matches {
+    pub fn indices_of<const N: usize>(&self, id: &[u8; N]) -> Result<Indices, Missing> {
+        let mut indices = Indices { offsets: [0usize; 24], front: 0, back: 0 };
+        let mut i = 0usize;
+        while i < self.len {
+            let hit = &self.hits[i];
+            if !hit.vacant && hit.id.is(id) {
+                if hit.rank % 2 == 1 { return Ok(indices); }
+                if let ValueSource::CommandLine = hit.source {
+                    indices.offsets[indices.back] = hit.offset;
+                    indices.back += 1;
+                }
+            }
+            i += 1;
+        }
+        if N == 0 && self.external { return Ok(indices); }
+        if indices.back == 0 {
+            if let Ok(i) = self.find(&Text::from(id)) {
+                if self.hits[i].vacant { return Ok(indices); }
+            }
+            return Err(Missing {});
+        }
+        Ok(indices)
+    }
+}
+impl ArgMatches {
+    pub fn indices_of<const N: usize>(&self, id: &[u8; N]) -> Result<Indices, Missing> {
+        self.root().indices_of(id)
+    }
+}
+
+
+/// One group per occurrence, including every delimiter-separated value.
+#[derive(Drop)]
+pub struct Occurrences<'a> { values: Values<'a>, empty: bool }
+
+impl<'a> Occurrences<'a> {
+    pub fn len(&self) -> usize {
+        if self.empty { return 1; }
+        let v = &self.values;
+        let mut n = 0usize;
+        let mut i = v.index;
+        while i < v.back {
+            let hit = &v.matches.hits[i];
+            if hit.first && v.key.same(&hit.id) { n += 1; }
+            i += 1;
+        }
+        n
+    }
+
+    pub fn next(&mut self) -> Result<Values<'a>, Missing> {
+        let v = &mut self.values;
+        if self.empty {
+            self.empty = false;
+            return Ok(Values { matches: v.matches, key: v.key, index: 0, back: 0 });
+        }
+        while v.index < v.back && !v.key.same(&v.matches.hits[v.index].id) { v.index += 1; }
+        if v.index == v.back { return Err(Missing {}); }
+        let index = v.index;
+        v.index += 1;
+        while v.index < v.back && !v.matches.hits[v.index].first { v.index += 1; }
+        Ok(Values { matches: v.matches, key: v.key, index, back: v.index })
+    }
+
+    pub fn next_back(&mut self) -> Result<Values<'a>, Missing> {
+        let v = &mut self.values;
+        if self.empty {
+            self.empty = false;
+            return Ok(Values { matches: v.matches, key: v.key, index: 0, back: 0 });
+        }
+        while v.back > v.index && !v.key.same(&v.matches.hits[v.back - 1].id) { v.back -= 1; }
+        if v.back == v.index { return Err(Missing {}); }
+        let back = v.back;
+        v.back -= 1;
+        while v.back > v.index && !v.matches.hits[v.back].first { v.back -= 1; }
+        Ok(Values { matches: v.matches, key: v.key, index: v.back, back })
+    }
+}
+
+impl Matches {
+    pub fn get_occurrences<const N: usize>(&self, id: &[u8; N]) -> Occurrences<'_> {
+        let values = self.get_many(id);
+        let empty = N == 0 && self.external && values.len() == 0;
+        Occurrences { values, empty }
+    }
+}
+
+impl ArgMatches {
+    pub fn get_occurrences<const N: usize>(&self, id: &[u8; N]) -> Occurrences<'_> {
+        self.root().get_occurrences(id)
+    }
+}
+
+/// Original value spellings, after splitting delimiters and before parsing.
+#[derive(Drop)]
+pub struct RawValues<'a> { values: Values<'a> }
+
+#[derive(Copy, Drop)]
+pub enum RawError { End, TooLong(usize) }
+
+fn raw<'a>(item: Result<&'a Hit, Missing>) -> Result<&'a Text, RawError> {
+    match item {
+        Ok(hit) => if hit.raw.valid() { Ok(&hit.raw) } else { Err(RawError::TooLong(hit.offset)) },
+        Err(_) => Err(RawError::End),
+    }
+}
+
+impl<'a> RawValues<'a> {
+    pub fn len(&self) -> usize { self.values.len() }
+    pub fn next(&mut self) -> Result<&'a Text, RawError> { raw(self.values.front_hit()) }
+    pub fn next_back(&mut self) -> Result<&'a Text, RawError> { raw(self.values.back_hit()) }
+}
+
+#[derive(Drop)]
+pub struct RawOccurrences<'a> { groups: Occurrences<'a> }
+
+impl<'a> RawOccurrences<'a> {
+    pub fn len(&self) -> usize { self.groups.len() }
+    pub fn next(&mut self) -> Result<RawValues<'a>, Missing> {
+        match self.groups.next() { Ok(values) => Ok(RawValues { values }), Err(e) => Err(e) }
+    }
+    pub fn next_back(&mut self) -> Result<RawValues<'a>, Missing> {
+        match self.groups.next_back() { Ok(values) => Ok(RawValues { values }), Err(e) => Err(e) }
+    }
+}
+
+macro_rules! raw_access {
+    ($ty:ident) => {
+        impl $ty {
+            pub fn get_raw<const N: usize>(&self, id: &[u8; N]) -> Result<RawValues<'_>, Missing> {
+                let values = self.get_many(id);
+                if values.len() == 0 && !self.contains_id(id) { return Err(Missing {}); }
+                Ok(RawValues { values })
+            }
+            pub fn get_raw_occurrences<const N: usize>(&self, id: &[u8; N]) -> Result<RawOccurrences<'_>, Missing> {
+                if !self.contains_id(id) { return Err(Missing {}); }
+                Ok(RawOccurrences { groups: self.get_occurrences(id) })
+            }
+        }
+    };
+}
+raw_access!(Matches);
+raw_access!(ArgMatches);
+
+/// Owned groups retain occurrence boundaries after the matches change.
+#[derive(Drop)]
+pub struct RemovedOccurrences {
+    values: RemovedValues,
+    starts: [usize; 25],
+    front: usize,
+    back: usize,
+}
+
+impl RemovedOccurrences {
+    pub fn len(&self) -> usize { self.back - self.front }
+    fn group(&self, i: usize) -> RemovedValues {
+        RemovedValues { values: self.values.values, front: self.starts[i], back: self.starts[i + 1] }
+    }
+    pub fn next(&mut self) -> Result<RemovedValues, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.front += 1;
+        Ok(self.group(self.front - 1))
+    }
+    pub fn next_back(&mut self) -> Result<RemovedValues, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.back -= 1;
+        Ok(self.group(self.back))
+    }
+}
+
+/// Distinct argument and group IDs in insertion order.
+#[derive(Drop)]
+pub struct IdsRef<'a> {
+    matches: &'a Matches,
+    indices: [usize; 120],
+    front: usize,
+    back: usize,
+}
+
+impl<'a> IdsRef<'a> {
+    pub fn len(&self) -> usize { self.back - self.front }
+    fn at(&self, i: usize) -> &'a Text {
+        let index = self.indices[i];
+        if index == 120 { return &self.matches.empty_id; }
+        &self.matches.hits[index].id
+    }
+    pub fn next(&mut self) -> Result<&'a Text, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.front += 1;
+        Ok(self.at(self.front - 1))
+    }
+    pub fn next_back(&mut self) -> Result<&'a Text, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.back -= 1;
+        Ok(self.at(self.back))
+    }
+}
+
+impl Matches {
+    pub fn args_present(&self) -> bool {
+        if self.external { return true; }
+        let mut i = 0usize;
+        while i < self.len {
+            match self.hits[i].source { ValueSource::DefaultValue => {}, _ => return true }
+            i += 1;
+        }
+        false
+    }
+
+    pub fn ids(&self) -> IdsRef<'_> {
+        let mut ids = IdsRef { matches: self, indices: [0usize; 120], front: 0, back: 0 };
+        // An external child has an empty ID even for zero forwarded words.
+        if self.external { ids.indices[0] = 120; ids.back = 1; }
+        let mut i = 0usize;
+        while i < self.len {
+            let hit = &self.hits[i];
+            let mut j = 0usize;
+            while j < ids.back && !ids.at(j).same(&hit.id) { j += 1; }
+            if j == ids.back {
+                while j > 0 && !self.external && self.hits[ids.indices[j - 1]].rank > hit.rank {
+                    ids.indices[j] = ids.indices[j - 1];
+                    j -= 1;
+                }
+                ids.indices[j] = i;
+                ids.back += 1;
+            }
+            i += 1;
+        }
+        ids
+    }
+}
+
+impl ArgMatches {
+    pub fn ids(&self) -> IdsRef<'_> { self.root().ids() }
+    pub fn args_present(&self) -> bool { self.root().args_present() }
+
+    pub fn remove_occurrences<const N: usize>(&mut self, id: &[u8; N]) -> Result<RemovedOccurrences, Missing> {
+        self.levels[0].remove_occurrences(id)
+    }
+
+    /// Detach the entire selected path, preserving nested and global matches.
+    pub fn remove_subcommand(&mut self) -> Result<(Text, ArgMatches), Missing> {
+        if self.depth == 0 { return Err(Missing {}); }
+        let name = self.names[1];
+        let mut child = ArgMatches::new(name);
+        child.depth = self.depth - 1;
+        let mut i = 0usize;
+        while i < self.depth {
+            child.names[i] = self.names[i + 1];
+            child.levels[i] = self.levels[i + 1];
+            i += 1;
+        }
+        self.depth = 0;
+        Ok((name, child))
     }
 }

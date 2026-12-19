@@ -1,11 +1,27 @@
+mod basic_help;
+mod output;
+mod headings;
+mod aliases;
+mod defaults;
+mod optional;
+mod positions;
+mod matches;
+mod display;
+mod template;
+mod settings;
+mod conditions;
+mod arity;
+mod globals;
+mod overrides;
+mod groups;
 mod nested;
 mod environment;
 mod derive;
 mod builder;
 use rally::{Command, Error, serve};
 
-fn equals<const M: usize>(text: &[u8; 64], n: usize, expected: &[u8; M]) -> bool {
-    if M > 64 || M != n { return false; }
+fn equals<const N: usize, const M: usize>(text: &[u8; N], n: usize, expected: &[u8; M]) -> bool {
+    if M > N || M != n { return false; }
     let mut i = 0usize;
     while i < M {
         if text[i] != expected[i] { return false; }
@@ -73,6 +89,28 @@ fn renamed() -> u8 {
 }
 
 fn main() -> u8 {
+    let basic = basic_help::run(); if basic != 0 { return basic; }
+    let result = output::run(); if result != 0 { return result; }
+    let aliases_rc = aliases::run(); if aliases_rc != 0 { return aliases_rc; }
+    let d = defaults::run(); if d != 0 { return d; }
+    let opt = optional::run(); if opt != 0 { return opt; }
+    let code = positions::run(); if code != 0 { return code; }
+    let rc = matches::run(); if rc != 0 { return rc; }
+    let rc = headings::run(); if rc != 0 { return rc; }
+    let rc = template::run(); if rc != 0 { return rc; }
+    let display_rc = display::run(); if display_rc != 0 { return display_rc; }
+    let settings_rc = settings::run();
+    if settings_rc != 0 { return settings_rc; }
+    let cond = conditions::run();
+    if cond != 0 { return cond; }
+    let arity_rc = arity::run();
+    if arity_rc != 0 { return arity_rc; }
+    let globals_rc = globals::run();
+    if globals_rc != 0 { return globals_rc; }
+    let overrides_rc = overrides::run();
+    if overrides_rc != 0 { return overrides_rc; }
+    let g = groups::run();
+    if g != 0 { return g; }
     let code = nested::run();
     if code != 0 { return code; }
     let code = environment::run();

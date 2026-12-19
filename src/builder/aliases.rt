@@ -1,0 +1,201 @@
+//! Fixed-capacity snapshots of argument and command spellings.
+use core::{Copy, Drop};
+use super::{Arg, Command, Line, Spec, Subcommand, Text};
+use crate::parser::Missing;
+
+#[derive(Copy, Drop)]
+pub struct Aliases<T> {
+    values: [T; 7],
+    front: usize,
+    back: usize,
+}
+
+#[derive(Copy, Drop)]
+enum Selection { Hidden, Visible, All }
+
+impl<T: Copy + Drop> Aliases<T> {
+    pub(super) fn all(primary: T, values: &[T; 6], count: usize) -> Self {
+        Self::select(primary, true, values, &[false; 6], count, Selection::All)
+    }
+
+    fn select(primary: T, include: bool, values: &[T; 6], visible: &[bool; 6],
+        count: usize, selection: Selection) -> Self {
+        let mut list = Aliases { values: [primary; 7], front: 0, back: if include { 1 } else { 0 } };
+        let mut i = 0usize;
+        while i < count {
+            let take = match selection {
+                Selection::All => true, Selection::Hidden => !visible[i], Selection::Visible => visible[i],
+            };
+            if take {
+                list.values[list.back] = values[i];
+                list.back += 1;
+            }
+            i += 1;
+        }
+        list
+    }
+
+    pub fn len(&self) -> usize { self.back - self.front }
+    pub fn is_empty(&self) -> bool { self.front == self.back }
+    pub fn get(&self, index: usize) -> Result<T, Missing> {
+        if index >= self.len() { return Err(Missing {}); }
+        Ok(self.values[self.front + index])
+    }
+    pub fn next(&mut self) -> Result<T, Missing> {
+        if self.is_empty() { return Err(Missing {}); }
+        self.front += 1;
+        Ok(self.values[self.front - 1])
+    }
+    pub fn next_back(&mut self) -> Result<T, Missing> {
+        if self.is_empty() { return Err(Missing {}); }
+        self.back -= 1;
+        Ok(self.values[self.back])
+    }
+}
+
+macro_rules! many {
+    ($name:ident, $ty:ty, $add:ident, $visible:expr) => {
+        pub fn $name<const N: usize>(mut self, names: &[$ty; N]) -> Self {
+            let mut i = 0usize;
+            while i < N {
+                self = self.$add(names[i], $visible);
+                i += 1;
+            }
+            self
+        }
+    };
+}
+
+impl Arg {
+    many!(aliases, Text, add_alias, false);
+    many!(visible_aliases, Text, add_alias, true);
+    many!(short_aliases, u8, add_short_alias, false);
+    many!(visible_short_aliases, u8, add_short_alias, true);
+
+    fn longs(&self, which: Selection, primary: bool) -> Aliases<Text> {
+        Aliases::select(self.long, primary, &self.aliases, &self.visible, self.alias_count, which)
+    }
+    fn shorts(&self, which: Selection, primary: bool) -> Aliases<u8> {
+        Aliases::select(self.short, primary, &self.short_aliases, &self.short_visible, self.short_count, which)
+    }
+
+    // Like clap, a configured list filtered down to zero is still present.
+    pub fn get_aliases(&self) -> Result<Aliases<Text>, Missing> {
+        if self.alias_count == 0 { return Err(Missing {}); }
+        Ok(self.longs(Selection::Hidden, false))
+    }
+    pub fn get_all_aliases(&self) -> Result<Aliases<Text>, Missing> {
+        if self.alias_count == 0 { return Err(Missing {}); }
+        Ok(self.longs(Selection::All, false))
+    }
+    pub fn get_visible_aliases(&self) -> Result<Aliases<Text>, Missing> {
+        if self.alias_count == 0 { return Err(Missing {}); }
+        Ok(self.longs(Selection::Visible, false))
+    }
+    pub fn get_long_and_visible_aliases(&self) -> Result<Aliases<Text>, Missing> {
+        if self.long.len == 0 { return Err(Missing {}); }
+        Ok(self.longs(Selection::Visible, true))
+    }
+    pub fn get_all_short_aliases(&self) -> Result<Aliases<u8>, Missing> {
+        if self.short_count == 0 { return Err(Missing {}); }
+        Ok(self.shorts(Selection::All, false))
+    }
+    pub fn get_visible_short_aliases(&self) -> Result<Aliases<u8>, Missing> {
+        if self.short_count == 0 { return Err(Missing {}); }
+        Ok(self.shorts(Selection::Visible, false))
+    }
+    pub fn get_short_and_visible_aliases(&self) -> Result<Aliases<u8>, Missing> {
+        if self.short == 0 { return Err(Missing {}); }
+        Ok(self.shorts(Selection::Visible, true))
+    }
+
+    pub(super) fn visible_count(&self) -> usize {
+        self.shorts(Selection::Visible, false).len() + self.longs(Selection::Visible, false).len()
+    }
+
+    pub(super) fn write_aliases<const N: usize>(&self, out: &mut Line<N>) {
+        let empty = Aliases { values: [Text::empty(); 7], front: 0, back: 0 };
+        self.write_with_names(out, empty);
+    }
+
+    // Subcommands append visible names after their flag aliases.
+    fn write_with_names<const N: usize>(&self, out: &mut Line<N>, mut names: Aliases<Text>) {
+        let mut short = self.shorts(Selection::Visible, false);
+        let mut long = self.longs(Selection::Visible, false);
+        let mut left = short.len() + long.len() + names.len();
+        if left == 1 { out.text(b"[alias: "); } else { out.text(b"[aliases: "); }
+        while let Ok(flag) = short.next() {
+            out.byte(b'-');
+            out.byte(flag);
+            left -= 1;
+            if left > 0 { out.text(b", "); }
+        }
+        while let Ok(name) = long.next() {
+            out.text(b"--");
+            name.write(out);
+            left -= 1;
+            if left > 0 { out.text(b", "); }
+        }
+        while let Ok(name) = names.next() {
+            name.write(out);
+            if !names.is_empty() { out.text(b", "); }
+        }
+        out.byte(b']');
+    }
+}
+
+impl Spec {
+    pub(super) fn heading_width(&self) -> usize {
+        let mut n = self.name.len;
+        if self.flags.short != 0 { n += 4; }
+        if self.flags.long.len > 0 { n += 4 + self.flags.long.len; }
+        n
+    }
+
+    pub(super) fn write_heading<const N: usize>(&self, out: &mut Line<N>) {
+        self.name.write(out);
+        if self.flags.short != 0 { out.text(b", -"); out.byte(self.flags.short); }
+        if self.flags.long.len > 0 { out.text(b", --"); self.flags.long.write(out); }
+    }
+
+    pub(super) fn has_visible_aliases(&self) -> bool {
+        self.flags.visible_count() != 0 || !self.names(Selection::Visible, false).is_empty()
+    }
+
+    pub(super) fn write_aliases<const N: usize>(&self, out: &mut Line<N>) {
+        self.flags.write_with_names(out, self.names(Selection::Visible, false));
+    }
+
+    fn names(&self, which: Selection, primary: bool) -> Aliases<Text> {
+        Aliases::select(self.name, primary, &self.aliases, &self.visible, self.alias_count, which)
+    }
+}
+
+macro_rules! getters {
+    () => {
+        pub fn get_aliases(&self) -> Aliases<Text> { self.alias_spec().names(Selection::Hidden, false) }
+        pub fn get_visible_aliases(&self) -> Aliases<Text> { self.alias_spec().names(Selection::Visible, false) }
+        pub fn get_all_aliases(&self) -> Aliases<Text> { self.alias_spec().names(Selection::All, false) }
+        pub fn get_name_and_visible_aliases(&self) -> Aliases<Text> { self.alias_spec().names(Selection::Visible, true) }
+        pub fn get_visible_short_flag_aliases(&self) -> Aliases<u8> { self.alias_spec().flags.shorts(Selection::Visible, false) }
+        pub fn get_all_short_flag_aliases(&self) -> Aliases<u8> { self.alias_spec().flags.shorts(Selection::All, false) }
+        pub fn get_visible_long_flag_aliases(&self) -> Aliases<Text> { self.alias_spec().flags.longs(Selection::Visible, false) }
+        pub fn get_all_long_flag_aliases(&self) -> Aliases<Text> { self.alias_spec().flags.longs(Selection::All, false) }
+    };
+}
+
+impl Command {
+    many!(aliases, Text, add_command_alias, false);
+    many!(visible_aliases, Text, add_command_alias, true);
+    many!(short_flag_aliases, u8, add_short_flag, false);
+    many!(visible_short_flag_aliases, u8, add_short_flag, true);
+    many!(long_flag_aliases, Text, add_long_flag, false);
+    many!(visible_long_flag_aliases, Text, add_long_flag, true);
+    fn alias_spec(&self) -> &Spec { &self.root }
+    getters!();
+}
+
+impl<'a> Subcommand<'a> {
+    fn alias_spec(&self) -> &Spec { self.tree.node(self.id) }
+    getters!();
+}

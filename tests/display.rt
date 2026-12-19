@@ -1,0 +1,151 @@
+//! Compare output selection with clap's parser and builder APIs.
+use rally::{Arg, ArgAction};
+use rally::builder::Command;
+use rally::error::ErrorKind;
+
+fn app() -> Command {
+    Command::new(b"tool").version(b"1").long_version(b"1.2 release")
+        .about(b"Brief").long_about(b"Detailed description")
+        .arg(Arg::new(b"log").short(b'l').long(b"log").action(ArgAction::SetTrue)
+            .help(b"Terse").long_help(b"Detailed switch").global(true))
+        .arg(Arg::new(b"manual").short(b'm').long(b"manual").action(ArgAction::Help))
+        .arg(Arg::new(b"short").long(b"short").action(ArgAction::HelpShort))
+        .arg(Arg::new(b"full").short(b'f').action(ArgAction::HelpLong))
+        .arg(Arg::new(b"release").short(b'r').long(b"release").action(ArgAction::Version))
+        .arg(Arg::new(b"extra").long(b"extra").hide_short_help(true).action(ArgAction::SetTrue))
+        .arg(Arg::new(b"quick").long(b"quick").hide_long_help(true).action(ArgAction::SetTrue))
+        .subcommand(Command::new(b"admin").alias(b"a").about(b"Manage").long_about(b"All admin details")
+            .subcommand(Command::new(b"list").alias(b"ls").about(b"Items").long_about(b"Detailed items")
+                .version(b"2").long_version(b"2.1 debug")))
+}
+
+fn has<const N: usize>(out: &[u8; 768], n: usize, expected: &[u8; N]) -> bool {
+    let mut i = 0usize;
+    while i + N <= n {
+        let mut j = 0usize;
+        while j < N && out[i + j] == expected[j] { j += 1; }
+        if j == N { return true; }
+        i += 1;
+    }
+    false
+}
+
+fn help<const N: usize, const M: usize>(cmd: &Command, input: &[u8; N], long: bool, title: &[u8; M]) -> bool {
+    let e = match cmd.try_get_matches_from(input) { Err(e) => e, _ => return false };
+    match e.kind() { ErrorKind::DisplayHelp => {}, _ => return false }
+    if e.use_stderr() || e.exit_code() != 0 || e.long != long { return false; }
+    let mut buf = [0u8; 768];
+    let n = match cmd.render_display(&e, &mut buf) { Ok(n) => n, _ => return false };
+    if !has(&buf, n, title) { return false; }
+    if has(&buf, n, b"Detailed switch") != long || has(&buf, n, b"Terse") == long { return false; }
+    if e.command.is(b"tool") {
+        if has(&buf, n, b"--extra") != long || has(&buf, n, b"--quick") == long { return false; }
+    }
+    if e.command.is(b"list") && !has(&buf, n, b"Usage: tool admin list") { return false; }
+    true
+}
+
+fn version<const N: usize, const M: usize>(cmd: &Command, input: &[u8; N], expected: &[u8; M]) -> bool {
+    let e = match cmd.try_get_matches_from(input) { Err(e) => e, _ => return false };
+    match e.kind() { ErrorKind::DisplayVersion => {}, _ => return false }
+    if e.use_stderr() || e.exit_code() != 0 { return false; }
+    let mut buf = [0u8; 64];
+    match cmd.render_display(&e, &mut buf) { Ok(n) => crate::equals(&buf, n, expected), _ => false }
+}
+
+pub fn run() -> u8 {
+    let cmd = app();
+    if !help(&cmd, b"tool -h", false, b"Brief") { return 1; }
+    if !help(&cmd, b"tool --help", true, b"Detailed description") { return 2; }
+    if !help(&cmd, b"tool -lm", false, b"Brief") { return 3; }
+    if !help(&cmd, b"tool --manual", true, b"Detailed description") { return 4; }
+    if !help(&cmd, b"tool --short", false, b"Brief") { return 5; }
+    if !help(&cmd, b"tool -f", true, b"Detailed description") { return 6; }
+    if !help(&cmd, b"tool -fl", true, b"Detailed description") { return 7; }
+    if !version(&cmd, b"tool -r", b"tool 1\n") || !version(&cmd, b"tool -V", b"tool 1\n") { return 8; }
+    if !version(&cmd, b"tool --version", b"tool 1.2 release\n") { return 9; }
+    if !version(&cmd, b"tool --release", b"tool 1.2 release\n") { return 10; }
+    if !version(&cmd, b"tool a ls -V", b"tool-admin-list 2\n") { return 11; }
+    if !version(&cmd, b"tool a ls --version", b"tool-admin-list 2.1 debug\n") { return 12; }
+    if !help(&cmd, b"tool a ls --help", true, b"Detailed items") { return 13; }
+    if !help(&cmd, b"tool help", true, b"Detailed description") { return 14; }
+    if !help(&cmd, b"tool help a", true, b"All admin details") { return 15; }
+    if !help(&cmd, b"tool help admin ls", true, b"Detailed items") { return 16; }
+    if !help(&cmd, b"tool a help ls", true, b"Detailed items") { return 17; }
+    let e = match cmd.try_get_matches_from(b"tool --manual=x") { Err(e) => e, _ => return 18 };
+    match e.kind() { ErrorKind::TooManyValues => {}, _ => return 19 }
+    if !e.use_stderr() || e.exit_code() != 2 { return 20; }
+    let mut buf = [0u8; 768];
+    match cmd.render_display(&e, &mut buf) { Err(e) => if e.exit_code() != 2 { return 21; }, _ => return 22 }
+    let e = match cmd.try_get_matches_from(b"tool help a ls bad") { Err(e) => e, _ => return 23 };
+    match e.kind() { ErrorKind::InvalidSubcommand => {}, _ => return 24 }
+    if !e.command.is(b"list") || !e.argument.is(b"bad") || e.offset != 15 { return 25; }
+    let e = match cmd.try_get_matches_from_argv(b"tool\0help\0a\0help\0", 17) { Err(e) => e, _ => return 26 };
+    let n = match cmd.render_display(&e, &mut buf) { Ok(n) => n, _ => return 27 };
+    if !has(&buf, n, b"Usage: tool admin help [COMMAND]...") { return 28; }
+    let mut tiny = [42u8; 2];
+    match cmd.render_display(&e, &mut tiny) { Err(e) => match e.kind() {
+        ErrorKind::BufferTooSmall => {}, _ => return 29,
+    }, _ => return 30 }
+    if tiny[0] != 42 || tiny[1] != 42 { return 31; }
+    let e = match cmd.try_get_matches_from(b"tool help --help") { Err(e) => e, _ => return 62 };
+    match e.kind() { ErrorKind::InvalidSubcommand => {}, _ => return 63 }
+    if !e.argument.is(b"--help") || e.offset != 10 { return 64; }
+    settings()
+}
+
+fn settings() -> u8 {
+    let cmd = app().infer_subcommands(true).arg_required_else_help(true);
+    if !help(&cmd, b"tool he a", true, b"All admin details") { return 32; }
+    let e = match cmd.try_get_matches_from(b"tool help ad li") { Err(e) => e, _ => return 33 };
+    match e.kind() { ErrorKind::InvalidSubcommand => {}, _ => return 34 }
+    let e = match cmd.try_get_matches_from(b"tool") { Err(e) => e, _ => return 35 };
+    if !e.use_stderr() || e.exit_code() != 2 { return 36; }
+    let mut out = [0u8; 768];
+    let n = match cmd.render_display(&e, &mut out) { Ok(n) => n, _ => return 37 };
+    if !has(&out, n, b"Brief") || has(&out, n, b"Detailed description") { return 38; }
+    let disabled = cmd.disable_help_subcommand(true);
+    if !disabled.is_disable_help_subcommand_set() { return 39; }
+    let e = match disabled.try_get_matches_from(b"tool a help ls") { Err(e) => e, _ => return 40 };
+    match e.kind() { ErrorKind::InvalidSubcommand => {}, _ => return 41 }
+    if !help(&disabled, b"tool a --help", true, b"All admin details") { return 42; }
+    let cmd = Command::new(b"tool").infer_subcommands(true)
+        .subcommand(Command::new(b"hello")).subcommand(Command::new(b"run"));
+    let e = match cmd.try_get_matches_from(b"tool he") { Err(e) => e, _ => return 43 };
+    match e.kind() { ErrorKind::InvalidSubcommand => {}, _ => return 44 }
+    let cmd = Command::new(b"test").long_about(b"Only detail").long_version(b"1 long")
+        .arg(Arg::new(b"x").long(b"only").long_help(b"Only lengthy"));
+    if !version(&cmd, b"test -V", b"test 1 long\n") { return 45; }
+    let n = match cmd.render_help(&mut out) { Ok(n) => n, _ => return 46 };
+    if has(&out, n, b"Only detail") || !has(&out, n, b"Only lengthy") { return 47; }
+    let n = match cmd.render_long_help(&mut out) { Ok(n) => n, _ => return 48 };
+    if !has(&out, n, b"Only detail") || !has(&out, n, b"Only lengthy") { return 49; }
+    let n = match cmd.render_long_version(&mut out) { Ok(n) => n, _ => return 50 };
+    if n != 12 || !has(&out, n, b"test 1 long\n") { return 51; }
+    let bad = Command::new(b"test").subcommand(Command::new(b"help"));
+    if let Ok(()) = bad.validate() { return 52; }
+    let custom = bad.disable_help_subcommand(true);
+    if let Err(_) = custom.try_get_matches_from(b"test help") { return 53; }
+    let invalid = Command::new(b"tool").long_about(&[b'x'; 49]);
+    if let Ok(()) = invalid.validate() { return 54; }
+    let rc = propagation(); if rc != 0 { return rc; }
+    0
+}
+
+fn propagation() -> u8 {
+    let cmd = Command::new(b"tool")
+        .subcommand(Command::new(b"first").subcommand(Command::new(b"run")))
+        .subcommand(Command::new(b"second").version(b"2").subcommand(Command::new(b"run")))
+        .version(b"1").long_version(b"1 release").propagate_version(true);
+    if !cmd.is_propagate_version_set() { return 55; }
+    if !version(&cmd, b"tool first run -V", b"tool-first-run 1\n") { return 56; }
+    if !version(&cmd, b"tool second run -V", b"tool-second-run 2\n") { return 57; }
+    if !version(&cmd, b"tool second run --version", b"tool-second-run 1 release\n") { return 58; }
+    let invalid = Command::new(b"tool").propagate_version(true);
+    if let Ok(()) = invalid.validate() { return 59; }
+    let custom = Command::new(b"tool").disable_version_flag(true)
+        .arg(Arg::new(b"v").long(b"version").action(ArgAction::Version));
+    if let Ok(()) = custom.validate() { return 60; }
+    if !version(&custom.version(b"42"), b"tool --version", b"tool 42\n") { return 61; }
+    0
+}

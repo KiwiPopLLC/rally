@@ -48,13 +48,11 @@ integer!(u32, 4294967295);
 pub fn extract<T: FromArg>(matches: &Matches, name: Text, id: Text) -> Result<T, Error> {
     let (value, offset) = match matches.lookup(&id) {
         Ok(pair) => pair,
-        Err(_) => return Err(Error {
-            kind: ErrorKind::MissingRequiredArgument, command: name, argument: id, offset: 0,
-        }),
+        Err(_) => return Err(Error::new(ErrorKind::MissingRequiredArgument, 0, id, name)),
     };
     match T::from_value(value) {
         Ok(v) => Ok(v),
-        Err(kind) => Err(Error { kind, command: name, argument: id, offset }),
+        Err(kind) => Err(Error::new(kind, offset, id, name)),
     }
 }
 
@@ -242,10 +240,10 @@ macro_rules! Subcommand {
             fn from_subcommand(matches: &$crate::ArgMatches) -> Result<$name, $crate::error::Error> {
                 let (command, args) = match matches.subcommand() {
                     Ok(pair) => pair,
-                    Err(_) => return Err($crate::error::Error {
-                        kind: $crate::error::ErrorKind::MissingSubcommand,
-                        argument: $crate::identifier!($name), command: $crate::identifier!($name), offset: 0,
-                    }),
+                    Err(_) => return Err($crate::error::Error::new(
+                        $crate::error::ErrorKind::MissingSubcommand, 0,
+                        $crate::identifier!($name), $crate::identifier!($name)
+                    )),
                 };
                 $(
                     if command.equals(&$crate::identifier!($variant)) {
@@ -255,10 +253,9 @@ macro_rules! Subcommand {
                         }))?);
                     }
                 )+
-                Err($crate::error::Error {
-                    kind: $crate::error::ErrorKind::InvalidSubcommand,
-                    argument: *command, command: $crate::identifier!($name), offset: 0,
-                })
+                Err($crate::error::Error::new(
+                    $crate::error::ErrorKind::InvalidSubcommand, 0, *command, $crate::identifier!($name)
+                ))
             }
         }
     };

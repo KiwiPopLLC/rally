@@ -1,0 +1,53 @@
+use rally::{Arg, ArgGroup, ArgAction, Value};
+use rally::builder::Command;
+use rally::error::{Error, ErrorKind};
+
+fn app(group: ArgGroup) -> Command {
+    Command::new(b"tool")
+        .arg(Arg::new(b"file").long(b"file").action(ArgAction::Append))
+        .arg(Arg::new(b"stdin").long(b"stdin").action(ArgAction::SetTrue))
+        .arg(Arg::new(b"quiet").long(b"quiet").action(ArgAction::SetTrue))
+        .group(group)
+}
+
+pub fn run() -> u8 {
+    let group = ArgGroup::new(b"source").arg(b"file").arg(b"stdin").required(true);
+    let cmd = app(group);
+    let mut usage = [0u8; 64];
+    let n = match cmd.render_usage(&mut usage) { Ok(n) => n, _ => return 218 };
+    if !crate::equals(&usage, n, b"Usage: tool [OPTIONS] <--file <file>|--stdin>") { return 219; }
+    match cmd.try_get_matches_from(b"tool") {
+        Err(Error { kind: ErrorKind::MissingRequiredArgument, argument, .. }) =>
+            if !argument.is(b"source") { return 200; },
+        _ => return 201,
+    }
+    match cmd.try_get_matches_from(b"tool --file a --stdin") {
+        Err(Error { kind: ErrorKind::ArgumentConflict, .. }) => {}, _ => return 202,
+    }
+    let m = match cmd.try_get_matches_from(b"tool --file a --file b") { Ok(m) => m, _ => return 203 };
+    if m.get_many(b"source").len() != 2 { return 215; }
+    let split = Command::new(b"tool")
+        .arg(Arg::new(b"file").long(b"file").action(ArgAction::Append).value_delimiter(b','))
+        .group(ArgGroup::new(b"source").arg(b"file"));
+    match split.try_get_matches_from(b"tool --file a,b") {
+        Ok(v) => if v.get_many(b"source").len() != 1 { return 216; }, _ => return 217,
+    }
+    match m.get_one(b"source") { Ok(Value::Text(t)) => if !t.is(b"file") { return 204; }, _ => return 205 }
+    let multiple = app(group.multiple(true));
+    let many = match multiple.try_get_matches_from(b"tool --stdin --file a") { Ok(m) => m, _ => return 206 };
+    let mut ids = many.get_many(b"source");
+    if ids.len() != 2 { return 207; }
+    match ids.next() { Ok(Value::Text(t)) => if !t.is(b"stdin") { return 208; }, _ => return 209 }
+    let clash = app(group.conflicts_with(b"quiet"));
+    match clash.try_get_matches_from(b"tool --stdin --quiet") {
+        Err(Error { kind: ErrorKind::ArgumentConflict, .. }) => {}, _ => return 210,
+    }
+    let needs = app(group.requires_arg(b"quiet"));
+    match needs.try_get_matches_from(b"tool --stdin") {
+        Err(Error { kind: ErrorKind::MissingRequiredArgument, .. }) => {}, _ => return 211,
+    }
+    if let Ok(_) = app(group.arg(b"unknown")).validate() { return 212; }
+    if let Ok(_) = app(group.arg(b"file")).validate() { return 213; }
+    if let Ok(_) = app(group).group(group).validate() { return 214; }
+    0
+}

@@ -1,0 +1,103 @@
+// Standard Clap layout without a template, ordering or width override.
+use rally::{Arg, ValueParser, Value};
+use rally::builder::Command;
+use rally::error::ErrorKind;
+
+pub fn run() -> u8 {
+    let rc = choices(); if rc != 0 { return rc; }
+    let mode = Arg::new(b"mode").long(b"mode").value_parser(ValueParser::one_of(b"fast,very slow,safe"))
+        .env(b"MODE").help(b"Select a mode").visible_alias(b"method").default_value(b"fast");
+    let c = Command::new(b"tool").arg(mode);
+    let mut out = [0u8; 188];
+    let n = match c.render_help(&mut out) { Ok(n) => n, _ => return 1 };
+    if !crate::equals(&out, n, b"Usage: tool [OPTIONS]\n\nOptions:\n      --mode <mode>  Select a mode [env: MODE] [default: fast] [alias: --method] [possible values: fast, \"very slow\", safe]\n  -h, --help         Print help\n") { return 2; }
+    let mut small = [42u8; 187];
+    match c.render_help(&mut small) {
+        Err(e) => match e.kind() { ErrorKind::BufferTooSmall => {}, _ => return 3 }, _ => return 4,
+    }
+    if small[0] != 42 || small[186] != 42 { return 5; }
+    let mut long = [0u8; 251];
+    let n = match c.render_long_help(&mut long) { Ok(n) => n, _ => return 6 };
+    if !crate::equals(&long, n, b"Usage: tool [OPTIONS]\n\nOptions:\n      --mode <mode>\n          Select a mode\n          \n          [env: MODE]\n          [default: fast]\n          [alias: --method]\n          [possible values: fast, \"very slow\", safe]\n\n  -h, --help\n          Print help\n") { return 7; }
+    let hidden = mode.hide_possible_values(true).hide_env(true).hide_default_value(true);
+    if !hidden.is_hide_possible_values_set() || !hidden.is_hide_env_set() { return 8; }
+    let mut values = hidden.get_possible_values();
+    if values.len() != 3 { return 9; }
+    match values.next() { Ok(t) => if !t.is(b"fast") { return 10; }, _ => return 11 }
+    match values.get(0) { Ok(t) => if !t.is(b"very slow") { return 12; }, _ => return 13 }
+    if let Ok(_) = values.get(2) { return 14; }
+    let cmd = Command::new(b"tool").arg(hidden);
+    let n = match cmd.render_help(&mut out) { Ok(n) => n, _ => return 15 };
+    if !crate::equals(&out, n, b"Usage: tool [OPTIONS]\n\nOptions:\n      --mode <mode>  Select a mode [alias: --method]\n  -h, --help         Print help\n") { return 16; }
+    let args = match cmd.try_get_matches_from_with_env(b"tool", b"MODE=safe") { Ok(m) => m, _ => return 17 };
+    match args.get_one(b"mode") { Ok(Value::Text(v)) => if !v.is(b"safe") { return 18; }, _ => return 19 }
+    match cmd.try_get_matches_from(b"tool --mode bad") {
+        Err(e) => match e.kind() { ErrorKind::InvalidValue => if e.offset != 12 { return 20; }, _ => return 21 },
+        _ => return 22,
+    }
+    let files = Arg::new(b"files").value_name(b"FILE").num_args(2);
+    let fixed = Command::new(b"tool").arg(files);
+    let n = match fixed.render_usage(&mut out) { Ok(n) => n, _ => return 25 };
+    if !crate::equals(&out, n, b"Usage: tool [FILE] [FILE]") { return 26; }
+    let tail = Command::new(b"tool").arg(files.last(true).num_args_range(2, 4));
+    let n = match tail.render_usage(&mut out) { Ok(n) => n, _ => return 27 };
+    if !crate::equals(&out, n, b"Usage: tool [-- <FILE> <FILE>...]") { return 28; }
+    let bare = Command::new(b"tool").disable_help_flag(true);
+    let mut exact = [0u8; 12];
+    let n = match bare.render_help(&mut exact) { Ok(n) => n, _ => return 29 };
+    if !crate::equals(&exact, n, b"Usage: tool\n") { return 30; }
+    let old = Command::new(b"tool").compact_help(true).arg(Arg::new(b"id").required(true));
+    let n = match old.render_usage(&mut out) { Ok(n) => n, _ => return 23 };
+    if !crate::equals(&out, n, b"Usage: tool <id>\n") { return 24; }
+    0
+}
+
+fn choices() -> u8 {
+    use rally::PossibleValue;
+    let fast = PossibleValue::new(b"fast").alias(b"quick").aliases(&[*b"f", *b"q"]).help(b"Run quickly");
+    let slow = PossibleValue::new(b"very slow");
+    let safe = PossibleValue::new(b"safe").alias(b"test").help(b"Test jobs first").hide(true);
+    let mode = Arg::new(b"mode").long(b"mode").value_parser(ValueParser::possible_values(&[fast, slow, safe]));
+    let mut values = mode.get_possible_values();
+    if values.len() != 3 { return 31; }
+    let first = match values.next_value() { Ok(v) => v, _ => return 32 };
+    if !first.get_name().is(b"fast") || !first.matches(b"QUICK", true) || first.matches(b"QUICK", false) { return 33; }
+    let mut names = first.get_name_and_aliases();
+    if names.len() != 4 { return 34; }
+    match names.next_back() { Ok(t) => if !t.is(b"q") { return 35; }, _ => return 36 }
+    match first.get_help() { Ok(t) => if !t.is(b"Run quickly") { return 37; }, _ => return 38 }
+    match values.next() { Ok(t) => if !t.is(b"very slow") { return 39; }, _ => return 40 }
+    match values.next_value() { Ok(v) => if !v.is_hide_set() { return 41; }, _ => return 42 }
+    if !values.is_empty() { return 43; }
+    let cmd = Command::new(b"tool").arg(mode.ignore_case(true).env(b"MODE").default_value(b"f"));
+    let args = match cmd.try_get_matches_from_with_env(b"tool", b"MODE=TEST") { Ok(a) => a, _ => return 44 };
+    match args.get_one(b"mode") { Ok(Value::Text(t)) => if !t.is(b"TEST") { return 45; }, _ => return 46 }
+    let args = match cmd.try_get_matches_from(b"tool") { Ok(a) => a, _ => return 47 };
+    match args.get_one(b"mode") { Ok(Value::Text(t)) => if !t.is(b"f") { return 48; }, _ => return 49 }
+    let plain = Command::new(b"tool").arg(mode);
+    match plain.try_get_matches_from(b"tool --mode QUICK") {
+        Err(e) => match e.kind() { ErrorKind::InvalidValue => if e.offset != 12 { return 50; }, _ => return 51 },
+        _ => return 52,
+    }
+    let mut buf = [0u8; 512];
+    let n = match plain.render_long_help(&mut buf) { Ok(n) => n, _ => return 53 };
+    if !crate::equals(&buf, n, b"Usage: tool [OPTIONS]\n\nOptions:\n      --mode <mode>\n          Possible values:\n          - fast:      Run quickly\n          - very slow\n\n  -h, --help\n          Print help (see a summary with '-h')\n") { return 54; }
+    let invalid = Command::new(b"tool").arg(mode.default_value(b"unknown").env(b"MODE"));
+    if let Ok(_) = invalid.validate() { return 58; }
+    match invalid.try_get_matches_from(b"tool") {
+        Err(e) => match e.kind() { ErrorKind::InvalidValue => {}, _ => return 59 },
+        _ => return 60,
+    }
+    if let Err(_) = invalid.try_get_matches_from(b"tool --mode quick") { return 61; }
+    if let Err(_) = invalid.try_get_matches_from_with_env(b"tool", b"MODE=test") { return 62; }
+    let too_many = fast.aliases(&[*b"a", *b"b", *b"c", *b"d"]);
+    let bad = mode.value_parser(ValueParser::possible_values(&[too_many]));
+    if let Ok(_) = Command::new(b"tool").arg(bad).validate() { return 55; }
+    // The header and two length bytes leave 60 bytes per record.
+    let full = PossibleValue::new(b"abcdefghijkl").help(b"012345678901234567890123456789012345678901234567");
+    let exact = mode.value_parser(ValueParser::possible_values(&[full; 4]));
+    if let Err(_) = Command::new(b"tool").arg(exact).validate() { return 56; }
+    let overflow = mode.value_parser(ValueParser::possible_values(&[full; 5]));
+    if let Ok(_) = Command::new(b"tool").arg(overflow).validate() { return 57; }
+    0
+}

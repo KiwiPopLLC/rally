@@ -1,0 +1,79 @@
+// Adapted from clap tests/builder/default_vals.rs.
+use rally::{Arg, ArgAction, Text, Value, ValueParser, ValueSource};
+use rally::builder::{Command, ArgPredicate};
+use rally::error::ErrorKind;
+
+pub fn run() -> u8 {
+    let list = Arg::new(b"files").long(b"files").num_args(2)
+        .default_values([Text::from(b"old"), Text::from(b"new")])
+        .default_values_ifs([
+            (Text::from(b"mode"), ArgPredicate::Equals(Text::from(b"on")), [Text::from(b"a"), Text::from(b"b")]),
+            (Text::from(b"mode"), ArgPredicate::IsPresent, [Text::from(b"c"), Text::from(b"d")]),
+        ]).env(b"FILES").value_delimiter(b';');
+    let defaults = list.get_default_values();
+    if defaults.len() != 2 { return 1; }
+    match defaults.get(1) { Ok(v) => if !v.is(b"new") { return 2; }, _ => return 3 }
+    if let Ok(_) = defaults.get(2) { return 4; }
+    let cmd = Command::new(b"df").arg(Arg::new(b"mode").long(b"mode")).arg(list);
+    let m = match cmd.try_get_matches_from(b"df") { Ok(m) => m, _ => return 5 };
+    if m.get_occurrences(b"files").len() != 1 || m.get_many(b"files").len() != 2 { return 6; }
+    match m.value_source(b"files") { Ok(ValueSource::DefaultValue) => {}, _ => return 7 }
+    let m = match cmd.try_get_matches_from(b"df --mode on") { Ok(m) => m, _ => return 8 };
+    match m.get_one(b"files") { Ok(Value::Text(t)) => if !t.is(b"a") { return 9; }, _ => return 10 }
+    let m = match cmd.try_get_matches_from(b"df --mode off") { Ok(m) => m, _ => return 11 };
+    match m.get_one(b"files") { Ok(Value::Text(t)) => if !t.is(b"c") { return 12; }, _ => return 13 }
+    let m = match cmd.try_get_matches_from_with_env(b"df --mode on", b"FILES=x;y") { Ok(m) => m, _ => return 14 };
+    match m.value_source(b"files") { Ok(ValueSource::EnvVariable) => {}, _ => return 15 }
+    match m.get_one(b"files") { Ok(Value::Text(t)) => if !t.is(b"x") { return 16; }, _ => return 17 }
+    let m = match cmd.try_get_matches_from_with_env(b"df --files other mine", b"FILES=x;y") { Ok(m) => m, _ => return 18 };
+    if m.get_many(b"files").len() != 2 { return 19; }
+    match m.get_one(b"files") { Ok(Value::Text(t)) => if !t.is(b"other") { return 20; }, _ => return 21 }
+    let code = missing(); if code != 0 { return code; }
+    boundaries()
+}
+
+fn missing() -> u8 {
+    let opt = Arg::new(b"option").long(b"option").action(ArgAction::Append)
+        .value_delimiter(b';').num_args_range(0, 1).require_equals(true)
+        .default_missing_values([Text::from(b"1;2;3"), Text::from(b"4;5")])
+        .value_parser(ValueParser::range(1, 9));
+    let cmd = Command::new(b"t").arg(opt);
+    let m = match cmd.try_get_matches_from(b"t --option --option=6") { Ok(m) => m, _ => return 22 };
+    let mut groups = m.get_occurrences(b"option");
+    if groups.len() != 2 { return 23; }
+    let mut values = match groups.next() { Ok(v) => v, _ => return 24 };
+    if values.len() != 5 { return 25; }
+    let mut i = 1u32;
+    while i <= 5 {
+        match values.next() { Ok(Value::U32(n)) => if *n != i { return 26; }, _ => return 27 }
+        i += 1;
+    }
+    match groups.next() { Ok(mut g) => match g.next() { Ok(Value::U32(6)) => {}, _ => return 28 }, _ => return 29 }
+    let bad = opt.default_missing_values([Text::from(b"2"), Text::from(b"3;0")]);
+    match Command::new(b"t").arg(bad).validate() {
+        Err(e) => if e.offset != 2 { return 30; }, _ => return 31,
+    }
+    0
+}
+
+fn boundaries() -> u8 {
+    let base = Arg::new(b"opt").long(b"opt").action(ArgAction::Append);
+    let full = base.default_values([Text::from(b""); 24]);
+    let m = match Command::new(b"t").arg(full).try_get_matches_from(b"t") { Ok(m) => m, _ => return 32 };
+    if m.get_many(b"opt").len() != 24 { return 33; }
+    let too_many = base.default_values([Text::from(b"x;y"); 13]).value_delimiter(b';');
+    match Command::new(b"t").arg(too_many).validate() {
+        Err(e) => match e.kind() { ErrorKind::InvalidDefinition => {}, _ => return 34 }, _ => return 35,
+    }
+    let big = Text::from(&[65u8; 48]);
+    if let Ok(_) = Command::new(b"t").arg(base.default_values([big, big, Text::from(b"x")])).validate() { return 36; }
+    if let Ok(_) = Command::new(b"t").arg(base.default_values([Text::from(b""); 25])).validate() { return 37; }
+    let reset = full.default_values([Text::from(b""); 0]);
+    if !reset.get_default_values().is_empty() { return 38; }
+    let arg = base.default_values([Text::from(b"one"), Text::from(b"two words"), Text::from(b""), Text::from(b"a\tb"), Text::from(b"end")]);
+    let cmd = Command::new(b"test").disable_help_flag(true).help_template(b"{options}").arg(arg);
+    let mut out = [0u8; 64];
+    let n = match cmd.render_help(&mut out) { Ok(n) => n, _ => return 39 };
+    if !crate::equals(&out, n, b"      --opt <opt>  [default: one \"two words\" \"\" \"a\\tb\" end]\n") { return 40; }
+    0
+}

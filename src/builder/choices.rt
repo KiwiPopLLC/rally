@@ -1,0 +1,150 @@
+//! Store the parser's names and descriptions once in a bounded byte table.
+//! Each record starts with visibility and alias count, then length-prefixed
+//! name, help and aliases. Only the builder constructs the private table.
+use super::{Aliases, Text, ValueParser};
+use crate::parser::Missing;
+
+#[derive(Copy, Drop)]
+pub struct PossibleValue {
+    name: Text,
+    help: Text,
+    hidden: bool,
+    aliases: [Text; 6],
+    count: usize,
+}
+
+impl PossibleValue {
+    pub fn new<const N: usize>(name: &[u8; N]) -> Self { Self::named(Text::from(name)) }
+    fn named(name: Text) -> Self {
+        Self { name, help: Text::empty(), hidden: false, aliases: [Text::empty(); 6], count: 0 }
+    }
+    pub fn help<const N: usize>(mut self, text: &[u8; N]) -> Self { self.help = Text::from(text); self }
+    pub fn hide(mut self, yes: bool) -> Self { self.hidden = yes; self }
+    pub fn alias<const N: usize>(mut self, name: &[u8; N]) -> Self {
+        if self.count == 6 { self.name.valid = false; return self; }
+        self.aliases[self.count] = Text::from(name);
+        self.count += 1;
+        self
+    }
+    pub fn aliases<const N: usize, const M: usize>(mut self, names: &[[u8; N]; M]) -> Self {
+        let mut i = 0usize;
+        while i < M { self = self.alias(&names[i]); i += 1; }
+        self
+    }
+    pub fn get_name(&self) -> &Text { &self.name }
+    pub fn get_help(&self) -> Result<&Text, Missing> { super::present(&self.help) }
+    pub fn is_hide_set(&self) -> bool { self.hidden }
+    pub fn get_name_and_aliases(&self) -> Aliases<Text> {
+        Aliases::all(self.name, &self.aliases, self.count)
+    }
+    pub fn matches<const N: usize>(&self, value: &[u8; N], ignore_case: bool) -> bool {
+        self.accepts(&Text::from(value), ignore_case)
+    }
+    pub(crate) fn accepts(&self, value: &Text, fold: bool) -> bool {
+        let mut names = self.get_name_and_aliases();
+        while let Ok(n) = names.next() { if value.compare(&n, fold) { return true; } }
+        false
+    }
+}
+
+#[derive(Copy, Drop)]
+pub struct PossibleValuesParser {
+    bytes: [u8; 256],
+    used: usize,
+    valid: bool,
+}
+
+impl PossibleValuesParser {
+    fn empty() -> Self { Self { bytes: [0u8; 256], used: 0, valid: true } }
+
+    pub fn new<const N: usize>(choices: &[PossibleValue; N]) -> Self {
+        let mut parser = Self::empty();
+        let mut i = 0usize;
+        while i < N { parser.push(&choices[i]); i += 1; }
+        parser
+    }
+
+    pub(super) fn simple(list: &Text) -> Self {
+        let mut parser = Self::empty();
+        let mut i = 0usize;
+        while i < list.len {
+            let start = i;
+            while i < list.len && list.bytes[i] != b',' { i += 1; }
+            parser.push(&PossibleValue::named(Text::read(&list.bytes, start, i)));
+            i += 1;
+        }
+        parser
+    }
+
+    fn byte(&mut self, b: u8) {
+        if self.used == 256 { self.valid = false; return; }
+        self.bytes[self.used] = b;
+        self.used += 1;
+    }
+    fn text(&mut self, t: &Text) {
+        if !t.valid { self.valid = false; return; }
+        self.byte(t.len as u8);
+        let mut i = 0usize;
+        while i < t.len { self.byte(t.bytes[i]); i += 1; }
+    }
+    fn push(&mut self, v: &PossibleValue) {
+        self.byte(if v.hidden { 1 } else { 0 });
+        self.byte(v.count as u8);
+        self.text(&v.name);
+        self.text(&v.help);
+        let mut i = 0usize;
+        while i < v.count { self.text(&v.aliases[i]); i += 1; }
+    }
+    pub(super) fn valid(&self) -> bool { self.valid && self.used > 0 }
+    pub fn possible_values(&self) -> PossibleValues {
+        PossibleValues { table: *self, cursor: 0 }
+    }
+}
+
+impl ValueParser {
+    pub fn possible_values<const N: usize>(choices: &[PossibleValue; N]) -> Self {
+        Self::Choices(PossibleValuesParser::new(choices))
+    }
+}
+
+/// Canonical names in declaration order, including hidden choices.
+#[derive(Copy, Drop)]
+pub struct PossibleValues { table: PossibleValuesParser, cursor: usize }
+
+impl PossibleValues {
+    pub fn is_empty(&self) -> bool { !self.table.valid || self.cursor >= self.table.used }
+    pub fn len(&self) -> usize {
+        let mut rest = *self;
+        let mut n = 0usize;
+        while let Ok(_) = rest.next() { n += 1; }
+        n
+    }
+    pub fn get(&self, index: usize) -> Result<Text, Missing> {
+        let mut rest = *self;
+        let mut i = 0usize;
+        while i < index && !rest.is_empty() { rest.next(); i += 1; }
+        rest.next()
+    }
+    pub fn next(&mut self) -> Result<Text, Missing> {
+        match self.next_value() { Ok(v) => Ok(v.name), Err(e) => Err(e) }
+    }
+    fn read(&mut self) -> Text {
+        let start = self.cursor + 1;
+        self.cursor = start + self.table.bytes[self.cursor] as usize;
+        Text::read(&self.table.bytes, start, self.cursor)
+    }
+    pub fn next_value(&mut self) -> Result<PossibleValue, Missing> {
+        if self.is_empty() { return Err(Missing {}); }
+        let hidden = self.table.bytes[self.cursor] != 0;
+        let count = self.table.bytes[self.cursor + 1] as usize;
+        self.cursor += 2;
+        let mut value = PossibleValue::named(self.read());
+        value.hidden = hidden;
+        value.help = self.read();
+        while value.count < count {
+            value.aliases[value.count] = self.read();
+            value.count += 1;
+        }
+        Ok(value)
+    }
+}

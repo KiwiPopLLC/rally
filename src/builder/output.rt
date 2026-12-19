@@ -1,0 +1,65 @@
+//! Help rendering completes before a sink receives its first byte.
+use super::{Command, Error};
+
+#[derive(Drop)]
+pub enum OutputError {
+    Render(Error),
+    Io(isize),
+    WriteZero,
+    InvalidCount(usize),
+}
+
+/// A write consumes a prefix of the requested range. Return the number
+/// consumed, or a signed Linux error. Interrupted writes are retried.
+pub trait HelpWriter {
+    fn write(&mut self, data: &[u8; 8192], start: usize, len: usize) -> Result<usize, isize>;
+    fn flush(&mut self) -> Result<(), isize> { Ok(()) }
+}
+
+#[derive(Drop)]
+struct Stdout {}
+impl HelpWriter for Stdout {
+    fn write(&mut self, data: &[u8; 8192], start: usize, len: usize) -> Result<usize, isize> {
+        let n = core::process::stdout_write(data, start, len);
+        if n < 0 { Err(n) } else { Ok(n as usize) }
+    }
+}
+
+impl Command {
+    pub fn print_help(&self) -> Result<(), OutputError> {
+        let mut stdout = Stdout {};
+        self.write_help(&mut stdout)
+    }
+
+    pub fn print_long_help(&self) -> Result<(), OutputError> {
+        let mut stdout = Stdout {};
+        self.write_long_help(&mut stdout)
+    }
+
+    pub fn write_help<W: HelpWriter>(&self, writer: &mut W) -> Result<(), OutputError> {
+        self.write_to(writer, false)
+    }
+
+    pub fn write_long_help<W: HelpWriter>(&self, writer: &mut W) -> Result<(), OutputError> {
+        self.write_to(writer, true)
+    }
+
+    fn write_to<W: HelpWriter>(&self, writer: &mut W, long: bool) -> Result<(), OutputError> {
+        let mut buf = [0u8; 8192];
+        let rendered = if long { self.render_long_help(&mut buf) } else { self.render_help(&mut buf) };
+        let len = match rendered { Ok(n) => n, Err(e) => return Err(OutputError::Render(e)) };
+        let mut at = 0usize;
+        while at < len {
+            match writer.write(&buf, at, len - at) {
+                Ok(0) => return Err(OutputError::WriteZero),
+                Ok(n) => {
+                    if n > len - at { return Err(OutputError::InvalidCount(n)); }
+                    at += n;
+                }
+                Err(-4) => continue,
+                Err(e) => return Err(OutputError::Io(e)),
+            }
+        }
+        match writer.flush() { Ok(()) => Ok(()), Err(e) => Err(OutputError::Io(e)) }
+    }
+}

@@ -1,0 +1,98 @@
+use rally::{Arg, ArgAction, Matches, Value, ValueSource};
+use rally::builder::Command;
+use rally::error::{Error, ErrorKind};
+
+fn app() -> Command {
+    Command::new(b"t")
+        .arg(Arg::new(b"a").short(b'a').long(b"arg").default_value(b"default").env(b"ARG").global(true))
+        .arg(Arg::new(b"local").long(b"local").action(ArgAction::SetTrue))
+        .subcommand(Command::new(b"b")
+            .arg(Arg::new(b"z").short(b'z').global(true))
+            .subcommand(Command::new(b"c")))
+        .subcommand(Command::new(b"sibling"))
+        .arg(Arg::new(b"v").short(b'v').action(ArgAction::Count).global(true))
+        .arg(Arg::new(b"x").short(b'x').action(ArgAction::Append).global(true))
+}
+
+fn field<const N: usize>(m: &Matches, expected: &[u8; N]) -> bool {
+    match m.get_one(b"a") { Ok(Value::Text(t)) => t.is(expected), _ => false }
+}
+
+fn nested(cmd: &Command) -> u8 {
+    let m = match cmd.try_get_matches_from_with_env(
+        b"t -a 1 -vv -x 1 b -a 2 -v -x 2 -x 3 c --arg 3 -z yes", b"ARG=no") {
+        Ok(v) => v, _ => return 140,
+    };
+    let mut i = 0usize;
+    while i <= 2 {
+        let level = match m.command_at(i) { Ok((_, l)) => l, _ => return 141 };
+        if !field(level, b"3") || level.get_count(b"v") != 1 { return 142; }
+        match level.value_source(b"a") { Ok(ValueSource::CommandLine) => {}, _ => return 143 }
+        let mut it = level.get_many(b"x");
+        if it.len() != 2 { return 144; }
+        match it.next() { Ok(Value::Text(t)) => if !t.is(b"2") { return 145; }, _ => return 146 }
+        match it.next() { Ok(Value::Text(t)) => if !t.is(b"3") { return 147; }, _ => return 148 }
+        if i == 0 {
+            if level.contains_id(b"z") { return 149; }
+        } else {
+            match level.get_one(b"z") { Ok(Value::Text(t)) => if !t.is(b"yes") { return 150; }, _ => return 151 }
+        }
+        i += 1;
+    }
+    0
+}
+
+pub fn run() -> u8 {
+    let bound = capacity();
+    if bound != 0 { return bound; }
+    let cmd = app();
+    let rc = nested(&cmd);
+    if rc != 0 { return rc; }
+    let m = match cmd.try_get_matches_from(b"t b c") { Ok(m) => m, _ => return 152 };
+    let sub = match m.subcommand_matches(b"b c") { Ok(l) => l, _ => return 153 };
+    if !field(sub, b"default") { return 154; }
+    match sub.value_source(b"a") { Ok(ValueSource::DefaultValue) => {}, _ => return 155 }
+    let e = match cmd.try_get_matches_from_with_env(b"t b c", b"ARG=env") { Ok(m) => m, _ => return 156 };
+    let leaf = match e.subcommand_matches(b"b c") { Ok(l) => l, _ => return 157 };
+    if !field(leaf, b"env") || !field(e.root(), b"env") { return 158; }
+    match cmd.try_get_matches_from(b"t b --local") {
+        Err(Error { kind: ErrorKind::UnknownArgument, .. }) => {}, _ => return 159,
+    }
+    match cmd.try_get_matches_from(b"t sibling -z nope") {
+        Err(Error { kind: ErrorKind::UnknownArgument, .. }) => {}, _ => return 160,
+    }
+    match cmd.try_get_matches_from(b"t -a root b c") {
+        Ok(m) => match m.subcommand_matches(b"b c") {
+            Ok(l) => if !field(l, b"root") { return 161; }, _ => return 162,
+        }
+        _ => return 163,
+    }
+    let bad = Command::new(b"t").arg(Arg::new(b"flag").short(b'f').required(true).global(true));
+    if let Ok(_) = bad.validate() { return 164; }
+    let clash = Command::new(b"t").arg(Arg::new(b"flag").short(b'f').global(true))
+        .subcommand(Command::new(b"child").arg(Arg::new(b"other").short(b'f')));
+    if let Ok(_) = clash.validate() { return 165; }
+    0
+}
+
+fn capacity() -> u8 {
+    let cmd = Command::new(b"t")
+        .arg(Arg::new(b"x").short(b'x').global(true).action(ArgAction::Append).value_delimiter(b','))
+        .arg(Arg::new(b"y").short(b'y').global(true).action(ArgAction::Append).value_delimiter(b','))
+        .subcommand(Command::new(b"b"));
+    let m = match cmd.try_get_matches_from(b"t -y a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x b -x a,b -y c") {
+        Ok(m) => m, _ => return 166,
+    };
+    if m.get_many(b"x").len() != 2 || m.get_many(b"y").len() != 1 { return 167; }
+    match cmd.try_get_matches_from(b"t -y a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x b -x a,b") {
+        Err(Error { kind: ErrorKind::TooManyValues, .. }) => {}, _ => return 168,
+    }
+    let mut help = [0u8; 512];
+    let n = match cmd.render_subcommand_help(b"b", &mut help) { Ok(n) => n, _ => return 169 };
+    let mut i = 1usize;
+    while i < n {
+        if help[i-1] == 45 && help[i] == 120 { return 0; }
+        i += 1;
+    }
+    170
+}

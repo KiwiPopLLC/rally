@@ -1,0 +1,66 @@
+use rally::builder::{Command, HelpWriter, OutputError};
+
+#[derive(Drop)]
+struct Sink {
+    mode: u8,
+    writes: usize,
+    flushed: usize,
+    used: usize,
+    bytes: [u8; 32],
+}
+
+impl HelpWriter for Sink {
+    fn write(&mut self, data: &[u8; 8192], start: usize, len: usize) -> Result<usize, isize> {
+        self.writes += 1;
+        if self.writes == 1 { return Err(-4); }
+        if self.mode == 1 { return Ok(0); }
+        if self.mode == 2 { return Err(-28); }
+        if self.mode == 3 { return Ok(len + 1); }
+        if self.used == 32 { return Err(-28); }
+        self.bytes[self.used] = data[start];
+        self.used += 1;
+        Ok(1)
+    }
+    fn flush(&mut self) -> Result<(), isize> {
+        self.flushed += 1;
+        if self.mode == 4 { return Err(-5); }
+        Ok(())
+    }
+}
+
+pub fn run() -> u8 {
+    let cmd = Command::new(b"jobs").about(b"Brief").long_about(b"More detail").help_template(b"{about}");
+    let mut s = Sink { mode: 0, writes: 0, flushed: 0, used: 0, bytes: [0u8; 32] };
+    if let Err(_) = cmd.write_help(&mut s) { return 181; }
+    if !crate::equals(&s.bytes, s.used, b"Brief\n") || s.flushed != 1 || s.writes != 7 { return 182; }
+    if let Err(_) = cmd.write_long_help(&mut s) { return 183; }
+    if !crate::equals(&s.bytes, s.used, b"Brief\nMore detail\n") || s.flushed != 2 { return 184; }
+    s.mode = 1;
+    match cmd.write_help(&mut s) { Err(OutputError::WriteZero) => {}, _ => return 185 }
+    s.mode = 2;
+    match cmd.write_help(&mut s) { Err(OutputError::Io(-28)) => {}, _ => return 186 }
+    s.mode = 3;
+    match cmd.write_help(&mut s) { Err(OutputError::InvalidCount(7)) => {}, _ => return 187 }
+    if s.flushed != 2 { return 188; }
+    s.mode = 4;
+    match cmd.write_help(&mut s) { Err(OutputError::Io(-5)) => {}, _ => return 189 }
+    let writes = s.writes;
+    let bad = Command::new(b"broken").help_template(&[65u8; 513]);
+    match bad.write_help(&mut s) { Err(OutputError::Render(_)) => {}, _ => return 190 }
+    // Force the 8 KiB rendering bound without exceeding the template limit.
+    let mut repeated = [0u8; 500];
+    let mut i = 0usize;
+    while i < 500 { repeated[i] = b"{all-args}"[i % 10]; i += 1; }
+    let big = Command::new(b"tool").help_template(&repeated)
+        .arg(rally::Arg::new(b"one").long(b"one").help(&[65u8; 48]))
+        .arg(rally::Arg::new(b"two").long(b"two").help(&[66u8; 48]))
+        .arg(rally::Arg::new(b"three").long(b"three").help(&[67u8; 48]));
+    match big.write_help(&mut s) {
+        Err(OutputError::Render(e)) => match e.kind() {
+            rally::error::ErrorKind::BufferTooSmall => {}, _ => return 192,
+        },
+        _ => return 193,
+    }
+    if s.writes != writes || s.flushed != 3 { return 191; }
+    0
+}

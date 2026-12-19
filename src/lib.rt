@@ -143,7 +143,7 @@ impl<'a, const C: usize, const P: usize, const V: usize> Command<'a, C, P, V> {
 
     /// Write a usage line without a trailing NUL. Do nothing if it won't fit.
     pub fn help<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
-        let mut line = Line { buf: [0u8; N], len: 0, full: false };
+        let mut line = Line::<N>::new();
         line.text(self.name);
         line.byte(b' ');
         line.text(self.port);
@@ -165,11 +165,18 @@ impl<'a, const C: usize, const P: usize, const V: usize> Command<'a, C, P, V> {
 }
 
 #[derive(Drop)]
-struct Line<const N: usize> { buf: [u8; N], len: usize, full: bool }
+struct Line<const N: usize> { buf: [u8; N], len: usize, full: bool, trim_end: bool }
 
 impl<const N: usize> Line<N> {
+    fn new() -> Self { Line { buf: [0u8; N], len: 0, full: false, trim_end: false } }
+
     fn byte(&mut self, b: u8) {
-        if self.len >= N { self.full = true; return; }
+        if self.len >= N {
+            // Template rendering removes trailing whitespace before adding
+            // a newline. Any later non-space still marks the buffer full.
+            if !self.trim_end || !(b == 32 || (b >= 9 && b <= 13)) { self.full = true; }
+            return;
+        }
         self.buf[self.len] = b;
         self.len += 1;
     }
@@ -193,7 +200,7 @@ pub mod error;
 pub mod parser;
 mod input;
 
-pub use builder::{Arg, ArgAction, ValueParser, Text};
-pub use parser::{ArgMatches, Matches, Value, ValueSource, Values};
+pub use builder::{ArgGroup, Arg, ArgAction, ValueParser, PossibleValue, PossibleValuesParser, Text};
+pub use parser::{ArgMatches, Matches, Value, ValueSource, Values, Occurrences, RawValues, RawOccurrences, RawError, IdsRef, RemovedOccurrences, RemovedValues};
 pub mod derive;
 pub use derive::{Args, FromArg, Parser, Subcommand, ValueEnum};

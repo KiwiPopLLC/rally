@@ -1,0 +1,173 @@
+use rally::{Arg, ArgAction, ArgGroup, Value, ValueParser};
+use rally::builder::Command;
+
+pub fn run() -> u8 {
+    let edge = capacity(); if edge != 0 { return edge; }
+    let n = counters(); if n != 0 { return n; }
+    let rc = groups(); if rc != 0 { return rc; }
+    let rc = values(); if rc != 0 { return rc; }
+    let rc = nested(); if rc != 0 { return rc; }
+    let rc = external(); if rc != 0 { return rc; }
+    let cmd = Command::new(b"run").arg(Arg::new(b"port").long(b"port").env(b"PORT").default_value(b"3"));
+    let m = match cmd.try_get_matches_from_with_env(b"run", b"PORT=4") { Ok(m) => m, _ => return 1 };
+    if !m.args_present() { return 2; }
+    let m = match cmd.try_get_matches_from(b"run") { Ok(m) => m, _ => return 3 };
+    if m.args_present() || m.ids().len() != 1 { return 4; }
+    0
+}
+
+fn groups() -> u8 {
+    let cmd = Command::new(b"tool")
+        .arg(Arg::new(b"file").long(b"file").action(ArgAction::Append).value_delimiter(b','))
+        .arg(Arg::new(b"stdin").long(b"stdin").action(ArgAction::SetTrue))
+        .arg(Arg::new(b"quiet").long(b"quiet").action(ArgAction::SetTrue))
+        .group(ArgGroup::new(b"source").arg(b"file").arg(b"stdin").multiple(true));
+    let mut m = match cmd.try_get_matches_from(b"tool --stdin --file a,b --file c") {
+        Ok(m) => m, _ => return 5,
+    };
+    {
+        let mut ids = m.ids();
+        if ids.len() != 4 || !m.args_present() { return 6; }
+        match ids.next() { Ok(t) => if !t.is(b"stdin") { return 7; }, _ => return 8 }
+        match ids.next_back() { Ok(t) => if !t.is(b"quiet") { return 9; }, _ => return 10 }
+        match ids.next_back() { Ok(t) => if !t.is(b"file") { return 11; }, _ => return 12 }
+        match ids.next() { Ok(t) => if !t.is(b"source") { return 13; }, _ => return 14 }
+        if ids.len() != 0 { return 15; }
+        if let Ok(_) = ids.next_back() { return 16; }
+    }
+    if let Ok(_) = m.index_of(b"source") { return 17; }
+    match m.indices_of(b"source") { Ok(v) => if v.len() != 0 { return 18; }, _ => return 19 }
+    if let Err(_) = m.remove_one(b"stdin") { return 20; }
+    match m.ids().next() { Ok(t) => if !t.is(b"source") { return 21; }, _ => return 22 }
+    if let Err(_) = m.remove_many(b"file") { return 23; }
+    if !m.args_present() { return 24; }
+    let mut groups = match m.remove_occurrences(b"source") { Ok(g) => g, _ => return 25 };
+    if groups.len() != 3 || m.args_present() || m.ids().len() != 1 { return 26; }
+    let mut first = match groups.next() { Ok(g) => g, _ => return 27 };
+    match first.next() { Ok(Value::Text(v)) => if !v.is(b"stdin") { return 28; }, _ => return 29 }
+    0
+}
+
+fn values() -> u8 {
+    let cmd = Command::new(b"tool")
+        .arg(Arg::new(b"pair").short(b'p').num_args(2).action(ArgAction::Append)
+            .value_delimiter(b',').value_parser(ValueParser::range(0, 99)))
+        .arg(Arg::new(b"v").short(b'v').action(ArgAction::SetTrue));
+    let mut m = match cmd.try_get_matches_from(b"tool -p 1,2 3,4 -v -p 5 6 -p 7 8") {
+        Ok(m) => m, _ => return 30,
+    };
+    {
+        let mut iter = m.get_occurrences(b"pair");
+        if iter.len() != 3 { return 31; }
+        if let Err(_) = iter.next_back() { return 32; }
+        if iter.len() != 2 { return 33; }
+        let mut raw = match m.get_raw_occurrences(b"pair") { Ok(v) => v, _ => return 34 };
+        if let Err(_) = raw.next() { return 35; }
+        if raw.len() != 2 { return 36; }
+    }
+    let mut iter = match m.remove_occurrences(b"pair") { Ok(v) => v, _ => return 37 };
+    if iter.len() != 3 || !m.get_flag(b"v") || m.contains_id(b"pair") { return 38; }
+    if let Ok(_) = m.remove_occurrences(b"pair") { return 39; }
+    let mut last = match iter.next_back() { Ok(g) => g, _ => return 40 };
+    let mut first = match iter.next() { Ok(g) => g, _ => return 41 };
+    let mut middle = match iter.next() { Ok(g) => g, _ => return 42 };
+    if first.len() != 4 || last.len() != 2 || middle.len() != 2 || iter.len() != 0 { return 43; }
+    match first.next_back() { Ok(Value::U32(4)) => {}, _ => return 44 }
+    match middle.next() { Ok(Value::U32(5)) => {}, _ => return 45 }
+    match last.next_back() { Ok(Value::U32(8)) => {}, _ => return 46 }
+    if let Ok(_) = iter.next_back() { return 47; }
+    0
+}
+
+fn nested() -> u8 {
+    let cmd = Command::new(b"tool").arg(Arg::new(b"v").short(b'v').action(ArgAction::SetTrue).global(true))
+        .subcommand(Command::new(b"dogs").subcommand(Command::new(b"show").arg(Arg::new(b"id"))));
+    let mut m = match cmd.try_get_matches_from(b"tool dogs show 12 -v") { Ok(m) => m, _ => return 48 };
+    let (name, mut child) = match m.remove_subcommand() { Ok(v) => v, _ => return 49 };
+    if !name.is(b"dogs") || child.depth() != 1 || m.depth() != 0 || !m.get_flag(b"v") { return 50; }
+    if let Ok(_) = m.remove_subcommand() { return 51; }
+    let (name, mut grand) = match child.remove_subcommand() { Ok(v) => v, _ => return 52 };
+    if !name.is(b"show") || !grand.get_flag(b"v") || !child.get_flag(b"v") { return 53; }
+    match grand.remove_one(b"id") { Ok(Value::Text(v)) => if !v.is(b"12") { return 54; }, _ => return 55 }
+    0
+}
+
+fn external() -> u8 {
+    let cmd = Command::new(b"tool").allow_external_subcommands(true);
+    let mut m = match cmd.try_get_matches_from(b"tool plugin") { Ok(m) => m, _ => return 56 };
+    if m.args_present() { return 57; }
+    let (_, mut ext) = match m.remove_subcommand() { Ok(v) => v, _ => return 58 };
+    if !ext.args_present() || !ext.contains_id(b"") { return 59; }
+    match ext.ids().next() { Ok(t) => if !t.is(b"") { return 60; }, _ => return 61 }
+    {
+        let mut raw = match ext.get_raw_occurrences(b"") { Ok(v) => v, _ => return 62 };
+        match raw.next_back() { Ok(v) => if v.len() != 0 { return 63; }, _ => return 64 }
+        if raw.len() != 0 { return 65; }
+    }
+    let mut result = match ext.remove_occurrences(b"") { Ok(g) => g, _ => return 66 };
+    match result.next() { Ok(v) => if v.len() != 0 { return 67; }, _ => return 68 }
+    if ext.args_present() || ext.contains_id(b"") || ext.ids().len() != 0 { return 69; }
+    let mut m = match cmd.try_get_matches_from(b"tool plugin -x -- z") { Ok(m) => m, _ => return 110 };
+    let (_, mut plugin) = match m.remove_subcommand() { Ok(v) => v, _ => return 111 };
+    let mut forwarded = match plugin.remove_occurrences(b"") { Ok(g) => g, _ => return 112 };
+    if forwarded.len() != 1 || plugin.contains_id(b"") { return 113; }
+    match forwarded.next_back() { Ok(v) => if v.len() != 3 { return 114; }, _ => return 115 }
+    0
+}
+
+fn counters() -> u8 {
+    let cmd = Command::new(b"tool")
+        .arg(Arg::new(b"v").short(b'v').action(ArgAction::Count))
+        .arg(Arg::new(b"q").short(b'q').action(ArgAction::SetTrue))
+        .arg(Arg::new(b"a").short(b'a').action(ArgAction::Append))
+        .group(ArgGroup::new(b"first").arg(b"v").arg(b"a").multiple(true))
+        .group(ArgGroup::new(b"second").arg(b"q").arg(b"a").multiple(true));
+    let mut m = match cmd.try_get_matches_from(b"tool -v -a k -v -a p") { Ok(m) => m, _ => return 70 };
+    if m.get_count(b"v") != 2 || m.get_many(b"v").len() != 1 { return 71; }
+    match m.index_of(b"v") { Ok(14) => {}, _ => return 72 }
+    {
+        let mut ids = m.ids();
+        match ids.next() { Ok(t) => if !t.is(b"first") { return 73; }, _ => return 74 }
+        match ids.next() { Ok(t) => if !t.is(b"a") { return 75; }, _ => return 76 }
+        match ids.next() { Ok(t) => if !t.is(b"second") { return 77; }, _ => return 78 }
+        match ids.next() { Ok(t) => if !t.is(b"v") { return 79; }, _ => return 80 }
+        match ids.next() { Ok(t) => if !t.is(b"q") { return 81; }, _ => return 82 }
+    }
+    let mut members = match m.remove_many(b"first") { Ok(v) => v, _ => return 83 };
+    let mut i = 0usize;
+    while i < 2 {
+        match members.next() { Ok(Value::Text(t)) => if !t.is(b"v") { return 84; }, _ => return 85 }
+        match members.next() { Ok(Value::Text(t)) => if !t.is(b"a") { return 86; }, _ => return 87 }
+        i += 1;
+    }
+    if members.len() != 0 || m.get_many(b"second").len() != 2 { return 88; }
+    let m = match cmd.try_get_matches_from(b"tool -a k -q -v -a z") { Ok(m) => m, _ => return 89 };
+    let mut ids = m.ids();
+    match ids.next() { Ok(t) => if !t.is(b"a") { return 90; }, _ => return 91 }
+    match ids.next() { Ok(t) => if !t.is(b"first") { return 92; }, _ => return 93 }
+    match ids.next() { Ok(t) => if !t.is(b"second") { return 94; }, _ => return 95 }
+    if ids.len() != 2 || m.get_many(b"second").len() != 3 { return 96; }
+    0
+}
+
+fn capacity() -> u8 {
+    let cmd = Command::new(b"t")
+        .arg(Arg::new(b"v").short(b'v').action(ArgAction::Count))
+        .group(ArgGroup::new(b"a").arg(b"v"))
+        .group(ArgGroup::new(b"b").arg(b"v"))
+        .group(ArgGroup::new(b"c").arg(b"v"))
+        .group(ArgGroup::new(b"d").arg(b"v"));
+    let mut m = match cmd.try_get_matches_from(b"t -vvvvvvvvvvvvvvvvvvvvvvvv") {
+        Ok(m) => m, _ => return 97,
+    };
+    if m.get_count(b"v") != 24 || m.ids().len() != 5 { return 98; }
+    let mut members = match m.remove_occurrences(b"d") { Ok(v) => v, _ => return 99 };
+    if members.len() != 24 || m.ids().len() != 4 { return 100; }
+    while members.len() != 0 {
+        match members.next_back() { Ok(v) => if v.len() != 1 { return 101; }, _ => return 102 }
+    }
+    match cmd.try_get_matches_from(b"t -vvvvvvvvvvvvvvvvvvvvvvvvv") {
+        Err(e) => match e.kind { rally::error::ErrorKind::TooManyValues => 0, _ => 103 },
+        _ => 104,
+    }
+}
