@@ -32,6 +32,13 @@ fn options(spec: &Command) -> u8 {
     match m.index_of(b"port") { Ok(8) => {}, _ => return 34 }
     match m.get_one(b"path") { Ok(Value::Text(t)) => if !t.is(b"-x") { return 35; }, _ => return 36 }
     match m.value_source(b"port") { Ok(ValueSource::CommandLine) => {}, _ => return 37 }
+    let mut indices = match m.indices_of(b"tag") { Ok(it) => it, _ => return 211 };
+    if indices.len() != 3 { return 212; }
+    let first = match indices.next() { Ok(i) => i, _ => return 213 };
+    match indices.next_back() { Ok(i) => if i <= first { return 214; }, _ => return 215 }
+    let mut reverse = m.get_many(b"tag");
+    match reverse.next_back() { Ok(Value::Text(t)) => if !t.is(b"c") { return 216; }, _ => return 217 }
+    if reverse.len() != 2 { return 218; }
     let mut tags = m.get_many(b"tag");
     match tags.next() { Ok(Value::Text(t)) => if !t.is(b"a") { return 38; }, _ => return 39 }
     match tags.next() { Ok(Value::Text(t)) => if !t.is(b"b") { return 40; }, _ => return 41 }

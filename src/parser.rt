@@ -19,11 +19,30 @@ struct Hit { id: Text, value: Value, source: ValueSource, offset: usize }
 pub struct Matches { hits: [Hit; 24], len: usize }
 
 #[derive(Drop)]
-pub struct Values<'a> { matches: &'a Matches, key: Text, index: usize }
+pub struct Values<'a> { matches: &'a Matches, key: Text, index: usize, back: usize }
 
 impl<'a> Values<'a> {
+    pub fn len(&self) -> usize {
+        let mut i = self.index;
+        let mut n = 0usize;
+        while i < self.back {
+            if self.key.same(&self.matches.hits[i].id) { n += 1; }
+            i += 1;
+        }
+        n
+    }
+
+    pub fn next_back(&mut self) -> Result<&'a Value, Missing> {
+        while self.index < self.back {
+            self.back -= 1;
+            let hit = &self.matches.hits[self.back];
+            if self.key.same(&hit.id) { return Ok(&hit.value); }
+        }
+        Err(Missing {})
+    }
+
     pub fn next(&mut self) -> Result<&'a Value, Missing> {
-        while self.index < self.matches.len {
+        while self.index < self.back {
             let i = self.index;
             self.index += 1;
             if self.key.same(&self.matches.hits[i].id) { return Ok(&self.matches.hits[i].value); }
@@ -132,7 +151,7 @@ impl Matches {
     }
 
     pub fn get_many<const N: usize>(&self, id: &[u8; N]) -> Values<'_> {
-        Values { matches: self, key: Text::from(id), index: 0 }
+        Values { matches: self, key: Text::from(id), index: 0, back: self.len }
     }
 
     pub fn get_flag<const N: usize>(&self, id: &[u8; N]) -> bool {
@@ -446,5 +465,45 @@ impl ArgMatches {
 
     pub fn remove_many<const N: usize>(&mut self, id: &[u8; N]) -> Result<RemovedValues, Missing> {
         self.levels[0].remove_many(id)
+    }
+}
+
+/// Byte offsets of explicit command-line occurrences in input order.
+#[derive(Drop)]
+pub struct Indices { offsets: [usize; 24], front: usize, back: usize }
+impl Indices {
+    pub fn len(&self) -> usize { self.back - self.front }
+    pub fn next(&mut self) -> Result<usize, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.front += 1;
+        Ok(self.offsets[self.front - 1])
+    }
+    pub fn next_back(&mut self) -> Result<usize, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.back -= 1;
+        Ok(self.offsets[self.back])
+    }
+}
+impl Matches {
+    pub fn indices_of<const N: usize>(&self, id: &[u8; N]) -> Result<Indices, Missing> {
+        let mut indices = Indices { offsets: [0usize; 24], front: 0, back: 0 };
+        let mut i = 0usize;
+        while i < self.len {
+            let hit = &self.hits[i];
+            if hit.id.is(id) {
+                if let ValueSource::CommandLine = hit.source {
+                    indices.offsets[indices.back] = hit.offset;
+                    indices.back += 1;
+                }
+            }
+            i += 1;
+        }
+        if indices.back == 0 { return Err(Missing {}); }
+        Ok(indices)
+    }
+}
+impl ArgMatches {
+    pub fn indices_of<const N: usize>(&self, id: &[u8; N]) -> Result<Indices, Missing> {
+        self.root().indices_of(id)
     }
 }
