@@ -192,6 +192,7 @@ pub(crate) struct Condition {
 
 #[derive(Copy, Drop)]
 pub struct Arg {
+    position: usize,
     pub(crate) id: Text,
     pub(crate) long: Text,
     pub(crate) short: u8,
@@ -239,7 +240,7 @@ impl Arg {
     pub fn new<const N: usize>(id: &[u8; N]) -> Arg {
         let name = Text::from(id);
         Arg {
-            id: name, long: Text::empty(), short: 0, action: ArgAction::Set,
+            position: 0, id: name, long: Text::empty(), short: 0, action: ArgAction::Set,
             aliases: [Text::empty(); 4], alias_count: 0, visible: [false; 4],
             short_aliases: [0u8; 4], short_count: 0,
             overrides: [Text::empty(); 4], override_count: 0,
@@ -257,6 +258,22 @@ impl Arg {
         arg.long = id;
         arg.value_name = id;
         arg
+    }
+
+    pub fn index(mut self, index: usize) -> Arg {
+        if index == 0 || index > 8 { self.valid = false; }
+        self.position = index;
+        self
+    }
+
+    pub fn get_index(&self) -> Result<usize, crate::parser::Missing> {
+        if self.position == 0 { return Err(crate::parser::Missing {}); }
+        Ok(self.position)
+    }
+
+    pub(crate) fn variable_position(&self) -> bool {
+        if let ArgAction::Append = self.action { return true; }
+        self.max_words > self.min_words && self.terminator.len == 0
     }
 
     pub fn positional_only(mut self, yes: bool) -> Arg {
@@ -769,6 +786,7 @@ pub(crate) struct Spec {
     pub(crate) negate_requirements: bool,
     pub(crate) args_conflict: bool,
     pub(crate) precedence: bool,
+    pub(crate) missing_pos: bool,
     pub(crate) external: bool,
     pub(crate) override_self: bool,
     pub(crate) groups: [ArgGroup; 4],
@@ -793,7 +811,7 @@ impl Spec {
             flags: Arg::new(b"command"), short_visible: [false; 4],
             aliases: [Text::empty(); 4], visible: [false; 4], alias_count: 0, infer: false, infer_long: false,
             hidden: false, no_help: false, no_help_subcommand: false, no_version: false, propagate_version: false,
-            help_if_empty: false, negate_requirements: false, args_conflict: false, precedence: false, external: false,
+            help_if_empty: false, negate_requirements: false, args_conflict: false, precedence: false, missing_pos: false, external: false,
             override_self: false, parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
             long_about: Text::empty(), long_version: Text::empty(), index: 0,
             groups: [ArgGroup::new(b""); 4], group_count: 0,
@@ -890,6 +908,36 @@ impl Spec {
         false
     }
 
+    // One-based positional ranks map to declaration slots. Explicit
+    // indices do not advance Clap's implicit counter. A collision or
+    // gap is a definition error even if no input reaches that slot.
+    pub(crate) fn positions(&self) -> Result<([usize; 8], usize), Error> {
+        let mut slots = [self.len; 8];
+        let mut count = 0usize;
+        let mut implicit = 0usize;
+        let mut i = 0usize;
+        while i < self.len {
+            let arg = &self.args[i];
+            if arg.positional() {
+                let rank = if arg.position == 0 { implicit += 1; implicit } else { arg.position };
+                if rank > 8 || slots[rank - 1] != self.len {
+                    return Err(self.error(ErrorKind::InvalidDefinition, 0, arg.id));
+                }
+                slots[rank - 1] = i;
+                count += 1;
+            } else if arg.position != 0 {
+                return Err(self.error(ErrorKind::InvalidDefinition, 0, arg.id));
+            }
+            i += 1;
+        }
+        i = 0;
+        while i < count {
+            if slots[i] == self.len { return Err(self.error(ErrorKind::InvalidDefinition, 0, self.name)); }
+            i += 1;
+        }
+        Ok((slots, count))
+    }
+
     fn validate(&self, flags: Switches) -> Result<(), Error> {
         let mut alias = 0usize;
         while alias < self.alias_count {
@@ -922,9 +970,22 @@ impl Spec {
             i += 1;
         }
         i = 0;
-        let mut final_position = false;
-        let mut variable = false;
+        let (slots, count) = match self.positions() { Ok(v) => v, Err(e) => return Err(e) };
         let mut optional = false;
+        while i < count {
+            let arg = &self.args[slots[i]];
+            let invalid = self.error(ErrorKind::InvalidDefinition, 0, arg.id);
+            if i + 1 < count {
+                if arg.last || arg.trailing { return Err(invalid); }
+                let next = &self.args[slots[i + 1]];
+                if arg.variable_position() && !next.last &&
+                    (i + 2 != count || !next.required || next.variable_position()) { return Err(invalid); }
+            }
+            if !self.missing_pos && optional && arg.required && !arg.last { return Err(invalid); }
+            if !arg.required { optional = true; }
+            i += 1;
+        }
+        i = 0;
         while i < self.len {
             let arg = &self.args[i];
             let invalid = self.error(ErrorKind::InvalidDefinition, 0, arg.id);
@@ -962,13 +1023,6 @@ impl Spec {
                     return Err(invalid);
                 }
                 relation += 1;
-            }
-            if arg.positional() {
-                if final_position || (!arg.last && (variable || (optional && arg.required))) { return Err(invalid); }
-                final_position = arg.last || arg.trailing;
-                if arg.max_words > arg.min_words && arg.terminator.len == 0 { variable = true; }
-                if let ArgAction::Append = arg.action { variable = true; }
-                if !arg.required { optional = true; }
             }
             let mut j = 0usize;
             while j < i {
@@ -1036,6 +1090,22 @@ impl Command {
             }
             i += 1;
         }
+    }
+
+    pub fn allow_missing_positional(mut self, yes: bool) -> Command {
+        self.root.missing_pos = yes;
+        self
+    }
+
+    pub fn is_allow_missing_positional_set(&self) -> bool { self.root.missing_pos }
+
+    pub fn args<const N: usize>(mut self, args: [Arg; N]) -> Command {
+        let mut i = 0usize;
+        while i < N {
+            self = self.arg(args[i]);
+            i += 1;
+        }
+        self
     }
 
     pub fn arg(mut self, arg: Arg) -> Command {
@@ -1476,9 +1546,21 @@ impl Command {
             value.write(&mut line);
             line.byte(b'\n');
         } else {
+            let (slots, _) = match spec.positions() { Ok(v) => v, Err(e) => return Err(e) };
+            let mut order = [0usize; 8];
+            let mut rank = 0usize;
+            let mut cursor = 0usize;
+            while cursor < spec.len {
+                order[cursor] = cursor;
+                if spec.args[cursor].positional() {
+                    order[cursor] = slots[rank];
+                    rank += 1;
+                }
+                cursor += 1;
+            }
             let mut i = 0usize;
             while i < spec.len {
-                let arg = &spec.args[i];
+                let arg = &spec.args[order[i]];
                 if (arg.hidden_for(long) || spec.required_group_member(&arg.id)) && !arg.required {
                     i += 1;
                     continue;
@@ -1521,9 +1603,9 @@ impl Command {
             if full {
                 let mut j = 0usize;
                 while j < spec.len {
-                    if spec.args[j].hidden_for(long) { j += 1; continue; }
+                    if spec.args[order[j]].hidden_for(long) { j += 1; continue; }
                     line.text(b"  ");
-                    spec.args[j].write(&mut line, true, long);
+                    spec.args[order[j]].write(&mut line, true, long);
                     line.byte(b'\n');
                     j += 1;
                 }
@@ -1618,16 +1700,48 @@ fn present(text: &Text) -> Result<&Text, crate::parser::Missing> {
     Ok(text)
 }
 
+#[derive(Copy, Drop)]
+enum ArgumentKind { All, Positional, Option }
+
 #[derive(Drop)]
-pub struct Arguments<'a> { command: &'a Command, index: usize }
+pub struct Arguments<'a> { command: &'a Command, front: usize, back: usize, kind: ArgumentKind }
 
 impl<'a> Arguments<'a> {
-    pub fn len(&self) -> usize { self.command.root.len - self.index }
+    fn accepts(&self, arg: &Arg) -> bool {
+        match self.kind {
+            ArgumentKind::All => true,
+            ArgumentKind::Positional => arg.positional(),
+            ArgumentKind::Option => !arg.positional() && arg.action.takes_values(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        let mut n = 0usize;
+        let mut i = self.front;
+        while i < self.back {
+            if self.accepts(&self.command.root.args[i]) { n += 1; }
+            i += 1;
+        }
+        n
+    }
 
     pub fn next(&mut self) -> Result<&'a Arg, crate::parser::Missing> {
-        if self.len() == 0 { return Err(crate::parser::Missing {}); }
-        self.index += 1;
-        Ok(&self.command.root.args[self.index - 1])
+        while self.front < self.back {
+            let i = self.front;
+            self.front += 1;
+            let arg = &self.command.root.args[i];
+            if self.accepts(arg) { return Ok(arg); }
+        }
+        Err(crate::parser::Missing {})
+    }
+
+    pub fn next_back(&mut self) -> Result<&'a Arg, crate::parser::Missing> {
+        while self.front < self.back {
+            self.back -= 1;
+            let arg = &self.command.root.args[self.back];
+            if self.accepts(arg) { return Ok(arg); }
+        }
+        Err(crate::parser::Missing {})
     }
 }
 
@@ -1641,7 +1755,12 @@ impl Command {
     pub fn get_long_version(&self) -> Result<&Text, crate::parser::Missing> { present(&self.root.long_version) }
     pub fn is_subcommand_required_set(&self) -> bool { self.root.required }
     pub fn has_subcommands(&self) -> bool { self.len > 0 }
-    pub fn get_arguments(&self) -> Arguments<'_> { Arguments { command: self, index: 0 } }
+    fn arguments(&self, kind: ArgumentKind) -> Arguments<'_> {
+        Arguments { command: self, front: 0, back: self.root.len, kind }
+    }
+    pub fn get_arguments(&self) -> Arguments<'_> { self.arguments(ArgumentKind::All) }
+    pub fn get_positionals(&self) -> Arguments<'_> { self.arguments(ArgumentKind::Positional) }
+    pub fn get_opts(&self) -> Arguments<'_> { self.arguments(ArgumentKind::Option) }
 }
 
 /// A borrowed view into a command tree. IDs are private and remain valid

@@ -103,11 +103,27 @@ impl<'a, const N: usize> Input<'a, N> {
             }
             word
         };
-        self.occurrence(spec, arg, hits, &value, from == token.end, true)
+        self.occurrence(spec, arg, hits, &value, from == token.end, true, false)
+    }
+
+    // Peek without consuming argv or changing the byte offsets recorded
+    // by the parser. The final token before a switch belongs to the tail.
+    fn reserve_tail(&mut self, spec: &Spec, arg: &Arg, options: bool) -> bool {
+        let saved = self.cursor;
+        let word = self.word();
+        self.cursor = saved;
+        if word.start == self.len { return true; }
+        if !options { return false; }
+        if matches(self.bytes, &word, b"--") { return false; }
+        if self.boundary(arg, &word) { return true; }
+        if spec.args_conflict { return false; }
+        match self.command.find_child(self.node, self.bytes, &word, false) {
+            Child::Unknown => false, _ => true,
+        }
     }
 
     fn occurrence(&mut self, spec: &Spec, arg: &Arg, hits: &mut Matches, value: &Word,
-        separate: bool, options: bool) -> Result<(), Error> {
+        separate: bool, options: bool, reserve: bool) -> Result<(), Error> {
         if separate && arg.terminator.len != 0 && arg.terminator.matches(self.bytes, value) {
             return Err(spec.error(ErrorKind::InvalidValue, value.start, arg.id));
         }
@@ -118,6 +134,10 @@ impl<'a, const N: usize> Input<'a, N> {
             let next = self.word();
             if arg.terminator.len != 0 && arg.terminator.matches(self.bytes, &next) { break; }
             if next.start == self.len || (options && (self.boundary(arg, &next) || self.starts_child(spec, &next))) {
+                self.cursor = saved;
+                break;
+            }
+            if reserve && self.reserve_tail(spec, arg, options) {
                 self.cursor = saved;
                 break;
             }
@@ -227,6 +247,8 @@ impl<'a, const N: usize> Input<'a, N> {
             return Err(command.root.error(ErrorKind::UnknownCommand, first.start, Text::empty()));
         }
         let mut flags = command.switches(0);
+        let mut layout = match command.root.positions() { Ok(v) => v, Err(e) => return Err(e) };
+        let mut rank = 0usize;
         let mut path = [0usize; 9];
         let mut result = ArgMatches::new(command.root.name);
         result.levels[0].override_self = command.root.override_self;
@@ -238,6 +260,8 @@ impl<'a, const N: usize> Input<'a, N> {
         loop {
             if child != 0 {
                 self.node = child;
+                layout = match command.node(child).positions() { Ok(v) => v, Err(e) => return Err(e) };
+                rank = 0;
                 argument_seen = false;
                 flags = command.switches(self.node);
                 result.depth += 1;
@@ -265,22 +289,11 @@ impl<'a, const N: usize> Input<'a, N> {
             argument_seen = true;
             let spec = command.node(self.node);
             let hits = &mut result.levels[result.depth];
-            let mut i = 0usize;
-            while i < spec.len {
-                let arg = &spec.args[i];
-                if arg.positional() {
-                    if let crate::ArgAction::Append = arg.action { break; }
-                    if !hits.explicit(&arg.id) { break; }
-                }
-                i += 1;
+            if !options && layout.1 > 0 {
+                let last = layout.1 - 1;
+                if spec.missing_pos || spec.args[layout.0[last]].last { rank = last; }
             }
-            if !options {
-                let mut j = i;
-                while j < spec.len {
-                    if spec.args[j].last { i = j; break; }
-                    j += 1;
-                }
-            }
+            let mut i = if rank < layout.1 { layout.0[rank] } else { spec.len };
             if clustered || options && word.end - word.start > 1 && self.bytes[word.start] == b'-'
                 && !(i < spec.len && !spec.args[i].last &&
                     ((spec.args[i].negative && self.negative(&word))
@@ -294,6 +307,17 @@ impl<'a, const N: usize> Input<'a, N> {
                     return Err(spec.error(ErrorKind::ArgumentConflict, word.start, command.node(child).name));
                 }
             } else {
+                let mut reserve = false;
+                if rank + 2 == layout.1 && spec.args[i].terminator.len == 0 {
+                    let last = layout.0[rank + 1];
+                    reserve = (spec.missing_pos && options)
+                        || (spec.args[i].variable_position() && !spec.args[last].last);
+                    if reserve && self.reserve_tail(spec, &spec.args[i], options) {
+                        rank += 1;
+                        i = last;
+                        reserve = false;
+                    }
+                }
                 if i >= spec.len || (options && spec.args[i].last) {
                     if spec.external {
                         let name = Text::read(self.bytes, word.start, word.end);
@@ -321,8 +345,12 @@ impl<'a, const N: usize> Input<'a, N> {
                     return Err(spec.error(kind, word.start, Text::read(self.bytes, word.start, word.end)));
                 }
                 if spec.args[i].trailing { options = false; }
-                if let Err(e) = self.occurrence(spec, &spec.args[i], hits, &word, true, options) {
+                if let Err(e) = self.occurrence(spec, &spec.args[i], hits, &word, true, options, reserve) {
                     return Err(e);
+                }
+                match spec.args[i].action {
+                    crate::ArgAction::Append => {},
+                    _ => rank += 1,
                 }
             }
         }
@@ -349,6 +377,10 @@ impl<'a, const N: usize> Input<'a, N> {
 impl Command {
     /// Read argv and the configured environment variables from the loader.
     /// The executable's actual path need not equal the display name.
+    pub fn try_get_matches_mut(&mut self) -> Result<ArgMatches, Error> {
+        self.try_get_matches()
+    }
+
     pub fn try_get_matches(&self) -> Result<ArgMatches, Error> {
         let args = core::process::arguments();
         let len = args.len();
@@ -382,6 +414,10 @@ impl Command {
         if len > N { return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty())); }
         let mut input = Input { command: self, node: 0, bytes, len, cursor: 0, nul: true };
         input.parse(env, env_len, false)
+    }
+
+    pub fn try_get_matches_from_mut<const N: usize>(&mut self, bytes: &[u8; N]) -> Result<ArgMatches, Error> {
+        self.try_get_matches_from(bytes)
     }
 
     pub fn try_get_matches_from<const N: usize>(&self, bytes: &[u8; N]) -> Result<ArgMatches, Error> {

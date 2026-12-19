@@ -1,0 +1,106 @@
+use rally::{Arg, ArgAction, ArgMatches, Value, ValueSource};
+use rally::builder::Command;
+use rally::error::{Error, ErrorKind};
+
+fn text<const N: usize, const M: usize>(m: &ArgMatches, id: &[u8; N], expected: &[u8; M]) -> bool {
+    match m.get_one(id) { Ok(Value::Text(t)) => t.is(expected), _ => false }
+}
+
+fn invalid(cmd: Command) -> bool {
+    match cmd.validate() { Err(Error { kind: ErrorKind::InvalidDefinition, .. }) => true, _ => false }
+}
+
+fn definitions() -> u8 {
+    let a = Arg::new(b"a").index(1);
+    let b = Arg::new(b"b").index(2);
+    if !invalid(Command::new(b"t").arg(a.index(0))) { return 11; }
+    if !invalid(Command::new(b"t").arg(b)) { return 12; }
+    if !invalid(Command::new(b"t").args([a, b.index(1)])) { return 13; }
+    if !invalid(Command::new(b"t").arg(a.short(b'x'))) { return 14; }
+    if !invalid(Command::new(b"t").arg(a.long(b"a"))) { return 15; }
+    if !invalid(Command::new(b"t").args([b.required(true), a])) { return 16; }
+    if !invalid(Command::new(b"t").args([a, Arg::new(b"b")])) { return 17; }
+    if !invalid(Command::new(b"t").arg(a.index(9))) { return 18; }
+    let cmd = Command::new(b"t").args([b.required(true), a.required(true)]);
+    let mut args = cmd.get_arguments();
+    match args.next() {
+        Ok(arg) => match arg.get_index() { Ok(2) => {}, _ => return 19 },
+        _ => return 20,
+    }
+    let mut output = [0u8; 64];
+    let n = match cmd.render_usage(&mut output) { Ok(n) => n, _ => return 21 };
+    if !crate::equals(&output, n, b"Usage: t <a> <b>\n") { return 22; }
+    let cmd = Command::new(b"t").args([b, Arg::new(b"a")]);
+    let m = match cmd.try_get_matches_from(b"t one two") { Ok(m) => m, _ => return 23 };
+    if !text(&m, b"a", b"one") || !text(&m, b"b", b"two") { return 24; }
+    0
+}
+
+fn missing() -> u8 {
+    let src = Arg::new(b"src").index(1).default_value(b"src");
+    let dst = Arg::new(b"dst").index(2).required(true);
+    let flag = Arg::new(b"v").short(b'v').action(ArgAction::SetTrue);
+    let mut cmd = Command::new(b"cp").allow_missing_positional(true).args([dst, flag, src]);
+    let inspect = Command::new(b"cp").args([dst, flag, src]).arg(Arg::new(b"opt").long(b"opt"));
+    let mut opts = inspect.get_opts();
+    if opts.len() != 1 { return 71; }
+    match opts.next() { Ok(arg) => if !arg.get_id().is(b"opt") { return 72; }, _ => return 73 }
+    let mut pos = inspect.get_positionals();
+    if pos.len() != 2 { return 74; }
+    match pos.next_back() { Ok(arg) => if !arg.get_id().is(b"src") { return 75; }, _ => return 76 }
+    match pos.next() { Ok(arg) => if !arg.get_id().is(b"dst") { return 77; }, _ => return 78 }
+    if pos.len() != 0 { return 79; }
+    if !cmd.is_allow_missing_positional_set() { return 31; }
+    match cmd.try_get_matches_from_mut(b"cp -v") {
+        Err(Error { kind: ErrorKind::MissingRequiredArgument, .. }) => {}, _ => return 32,
+    }
+    let m = match cmd.try_get_matches_from_mut(b"cp file -v") { Ok(m) => m, _ => return 33 };
+    if !text(&m, b"src", b"src") || !text(&m, b"dst", b"file") || !m.get_flag(b"v") { return 34; }
+    match m.value_source(b"src") { Ok(ValueSource::DefaultValue) => {}, _ => return 35 }
+    let m = match cmd.try_get_matches_from_mut(b"cp a b") { Ok(m) => m, _ => return 36 };
+    if !text(&m, b"src", b"a") || !text(&m, b"dst", b"b") || m.get_flag(b"v") { return 37; }
+    match m.index_of(b"dst") { Ok(5) => {}, _ => return 38 }
+    let m = match cmd.try_get_matches_from_mut(b"cp a -- b") { Ok(m) => m, _ => return 45 };
+    if !text(&m, b"src", b"a") || !text(&m, b"dst", b"b") { return 46; }
+    match cmd.try_get_matches_from_mut(b"cp -- a b") {
+        Err(Error { kind: ErrorKind::ArgumentConflict, .. }) => {}, _ => return 47,
+    }
+    match cmd.try_get_matches_from_mut(b"cp a -v b") {
+        Err(Error { kind: ErrorKind::UnknownArgument, .. }) => {}, _ => return 48,
+    }
+    let m = match cmd.try_get_matches_from_argv(b"cp\0a b\0\0", 8) { Ok(m) => m, _ => return 39 };
+    if !text(&m, b"src", b"a b") || !text(&m, b"dst", b"") { return 40; }
+    let cmd = Command::new(b"t").allow_missing_positional(true).args([
+        Arg::new(b"a"), Arg::new(b"b"), Arg::new(b"c"), Arg::new(b"tail").action(ArgAction::Append),
+    ]);
+    let m = match cmd.try_get_matches_from(b"t first -- -x --help end") { Ok(m) => m, _ => return 41 };
+    if !text(&m, b"a", b"first") || m.contains_id(b"b") || m.contains_id(b"c") { return 42; }
+    if m.get_many(b"tail").len() != 3 { return 43; }
+    let cmd = Command::new(b"t").allow_missing_positional(true).args([
+        Arg::new(b"a"), Arg::new(b"b").required(true), Arg::new(b"tail").action(ArgAction::Append),
+    ]);
+    match cmd.try_get_matches_from(b"t first -- x y") {
+        Err(Error { kind: ErrorKind::MissingRequiredArgument, .. }) => {}, _ => return 44,
+    }
+    0
+}
+
+pub fn run() -> u8 {
+    let code = definitions(); if code != 0 { return code; }
+    let code = missing(); if code != 0 { return code; }
+    let dst = Arg::new(b"dst").index(2).required(true);
+    let src = Arg::new(b"src").index(1).required(true);
+    let cmd = Command::new(b"cp").args([dst, src.num_args_range(1, 8)]);
+    let m = match cmd.try_get_matches_from(b"cp a b c out") { Ok(m) => m, _ => return 50 };
+    if !text(&m, b"dst", b"out") || m.get_many(b"src").len() != 3 { return 51; }
+    match cmd.try_get_matches_from(b"cp out") {
+        Err(Error { kind: ErrorKind::MissingRequiredArgument, .. }) => {}, _ => return 52,
+    }
+    let cmd = Command::new(b"t").args([dst, src.action(ArgAction::Append)]);
+    let m = match cmd.try_get_matches_from(b"t a b c") { Ok(m) => m, _ => return 53 };
+    if !text(&m, b"dst", b"c") || m.get_many(b"src").len() != 2 { return 54; }
+    let cmd = Command::new(b"t").args([dst.last(true), src.action(ArgAction::Append)]);
+    let m = match cmd.try_get_matches_from(b"t a b -- -x") { Ok(m) => m, _ => return 55 };
+    if !text(&m, b"dst", b"-x") || m.get_many(b"src").len() != 2 { return 56; }
+    0
+}

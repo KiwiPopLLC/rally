@@ -35,7 +35,7 @@ Parsing and rendering borrow the definition. Matches own their values.
 - Give options a short or long spelling. Combine short flags, attach a
   value to the last one, or pass `--name=value`. Use `allow_hyphen_values`
   to accept a separate option value starting with a dash. Unnamed
-  positionals follow declaration order. Use `--` to end option processing.
+  positionals follow declaration order unless you specify `Arg::index`. Use `--` to end option processing.
 - Actions include `Set`, `SetTrue`, `SetFalse`, `Count`, `Append`, `Help`,
   `HelpShort`, `HelpLong` and `Version`.
   Set and Append values support `value_delimiter`. Values support byte
@@ -441,7 +441,8 @@ with `=` or directly to a short flag ends the occurrence. A partial
 occurrence returns `WrongNumberOfValues` for an exact count and
 `TooFewValues` for a range. The bounds must be positive and at most 24.
 The total limit of 24 values applies after splitting. Variable-length
-positionals must be last unless a Set positional declares a terminator. Defaults and environment inputs remain single
+positionals can precede a required single destination or a final `last(true)`
+argument. A Set positional can also declare a terminator. Defaults and environment inputs remain single
 strings with optional delimiter splitting. See [arity tests](tests/arity.rt).
 
 ### Subcommand aliases
@@ -594,3 +595,29 @@ child name can be consumed as a value or positional, otherwise it conflicts.
 Selecting a child directly waives parent requirements. The
 [settings tests](tests/settings.rt) exercise all four combinations against
 Clap's command builder. Rally reports offsets in the original input bytes.
+
+### Positional indices and omitted inputs
+
+```rattle
+let mut copy = Command::new(b"cp").allow_missing_positional(true).args([
+    Arg::new(b"dst").index(2).required(true),
+    Arg::new(b"src").index(1).default_value(b"src"),
+]);
+let matches = copy.try_get_matches_from_mut(b"cp out");
+```
+
+This uses the default source and assigns `out` to the destination. With
+two values the source comes first. A single token before an option or
+subcommand can fill the last slot. With `allow_missing_positional(true)`,
+`--` jumps directly to the final positional even across several empty
+slots. Required inputs are still checked. For variable-length sources,
+reserve one token for a final required single-value destination.
+
+Indices start at one and must be contiguous. An implicit index counts
+only unindexed positionals. Duplicates, gaps, zero and indices on options
+produce `InvalidDefinition`. `get_index()` reports the explicit setting.
+`get_arguments()`, `get_positionals()` and `get_opts()` iterate in declaration
+order in either direction. The last selects only value-taking options.
+`args` takes a fixed array of Arg values within the eight-argument limit.
+`try_get_matches_mut` and `try_get_matches_from_mut` reuse definitions
+without retaining matches or writing inferred indices back to the builder.
