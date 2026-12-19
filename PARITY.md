@@ -20,6 +20,14 @@ repeated headings, explicit resets, hidden options, mixed positional
 and option sections, empty descriptions, subcommand labels and tied
 display ranks. The rendered bytes matched across these cases.
 
+Compared 10,368 short and long help outputs and 3,630 subcommand
+outputs with Clap 4.6.10 using `wrap_help`. All matched byte for byte.
+The checks cover fixed and capped widths, zero and narrow widths,
+long words, aliases, defaults, explicit line breaks and inherited
+settings. The [width tests](tests/headings.rt) include Clap's
+[final word case](https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/tests/builder/help.rs#L1089)
+and a buffer that cannot hold the wrapped output.
+
 ## Remaining differences
 
 * Each command has room for eight arguments and 24 values. Check
@@ -28,8 +36,9 @@ display ranks. The rendered bytes matched across these cases.
 * Match access uses Rally values and explicit missing-value results.
   The derive macros cover selected field and command attributes. Arbitrary
   Rust parser closures and custom value types require Rattle adapters.
-* Basic help uses a compact layout. Heading or display settings select
-  grouped help. Terminal-width wrapping, color, usage inference and
+* Basic help uses a compact layout. Heading, display or width settings
+  select grouped help. Rally uses 100 columns for automatic width and
+  does not query the terminal. Unicode width, color, usage inference and
   diagnostic suggestions can differ. Test the rendered output when it
   forms part of a command's public interface.
 

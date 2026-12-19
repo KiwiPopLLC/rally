@@ -19,6 +19,7 @@ fn check<const N: usize>(cmd: &Command, expected: &[u8; N]) -> bool {
 }
 
 pub fn run() -> u8 {
+    let width = wrapping(); if width != 0 { return width; }
     let c = Command::new(b"test").version(b"1.4")
         .arg(Arg::new(b"gear").help(b"Which gear"))
         .next_help_heading(b"NETWORKING")
@@ -67,5 +68,35 @@ fn ordering() -> u8 {
     if let Err(_) = c.try_get_matches_from(b"test -aBbxzy") { return 182; }
     let invalid = Command::new(b"test").arg(Arg::new(b"a").help_heading(&[65u8;49]));
     if let Ok(_) = invalid.validate() { return 183; }
+    0
+}
+
+fn wrapping() -> u8 {
+    // Clap tests/builder/help.rs, final_word_wrapping.
+    let c = Command::new(b"test").version(b"0.1").term_width(24);
+    if !check(&c, b"Usage: test\n\nOptions:\n  -h, --help\n          Print help\n  -V, --version\n          Print version\n") { return 201; }
+    let mut small = [42u8; 40];
+    match c.render_help(&mut small) {
+        Err(e) => match e.kind() { ErrorKind::BufferTooSmall => {}, _ => return 202 },
+        _ => return 203,
+    }
+    let mut i = 0usize;
+    while i < 40 { if small[i] != 42 { return 204; } i += 1; }
+
+    let child = Command::new(b"get").term_width(23)
+        .about(b"A long description of how to use the command")
+        .arg(Arg::new(b"host").long(b"host").help(b"First line{n}  second line of help text"))
+        .version(b"1.5 release candidate");
+    let app = Command::new(b"tool").term_width(25).max_term_width(10).subcommand(child);
+    let mut output = [0u8; 512];
+    let n = match app.render_subcommand_help(b"get", &mut output) { Ok(n) => n, _ => return 205 };
+    if !crate::equals(&output, n,
+        b"A long description of how\nto use the command\n\nUsage: tool get [OPTIONS]\n\nOptions:\n      --host <host>\n          First line\n            second line\n            of help text\n  -h, --help\n          Print help\n  -V, --version\n          Print version\n") { return 206; }
+
+    fn desc() -> Command { Command::new(b"test").disable_help_flag(true)
+        .help_template(b"{about}").about(b"One two three{n}  four five six") }
+    if !check(&desc().max_term_width(9), b"One two\nthree\n  four\n  five\n  six\n") { return 207; }
+    if !check(&desc().max_term_width(9).term_width(0), b"One two three\n  four five six\n") { return 208; }
+    if !check(&desc().term_width(1), b"One\ntwo\nthree\n  four\n  five\n  six\n") { return 209; }
     0
 }

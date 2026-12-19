@@ -18,8 +18,8 @@ mod derive;
 mod builder;
 use rally::{Command, Error, serve};
 
-fn equals<const M: usize>(text: &[u8; 64], n: usize, expected: &[u8; M]) -> bool {
-    if M > 64 || M != n { return false; }
+fn equals<const N: usize, const M: usize>(text: &[u8; N], n: usize, expected: &[u8; M]) -> bool {
+    if M > N || M != n { return false; }
     let mut i = 0usize;
     while i < M {
         if text[i] != expected[i] { return false; }

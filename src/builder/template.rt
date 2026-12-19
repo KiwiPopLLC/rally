@@ -5,6 +5,7 @@ use crate::{Line, error::{Error, ErrorKind}, parser::Missing};
 #[derive(Copy, Drop)]
 pub(super) struct Help {
     pub(super) next_line: bool,
+    term: usize, max_term: usize, fixed: bool, capped: bool,
     author: Text, display_name: Text,
     pub(super) current_heading: Text,
     commands_heading: Text,
@@ -23,6 +24,7 @@ impl Help {
         Help {
             display: 999, explicit_order: false, ordered: false, next: 0, automatic: true,
             current_heading: Text::empty(), commands_heading: Text::empty(), command_name: Text::empty(),
+            term: 0, max_term: 0, fixed: false, capped: false,
             next_line: false, author: Text::empty(), display_name: Text::empty(),
             before: Text::empty(), before_long: Text::empty(), after: Text::empty(), after_long: Text::empty(),
             template: [0u8; 512], len: 0, enabled: false, literal: false,
@@ -54,9 +56,9 @@ impl Help {
         let mut i = 0usize;
         while i < M { self.template[i] = template[i]; i += 1; }
     }
-    pub(super) fn before<const N: usize>(&self, line: &mut Line<N>, long: bool) {
+    pub(super) fn before<const N: usize>(&self, line: &mut Line<N>, long: bool, terminal: usize) {
         let text = if long && self.before_long.len > 0 { &self.before_long } else { &self.before };
-        if text.len > 0 { expanded(line, text); line.text(b"\n\n"); }
+        if text.len > 0 { paragraph(line, text, terminal); line.text(b"\n\n"); }
     }
     fn ending(&self, long: bool) -> &Text {
         if long && self.after_long.len > 0 { &self.after_long } else { &self.after }
@@ -81,20 +83,20 @@ fn expanded<const N: usize>(line: &mut Line<N>, value: &Text) {
 }
 
 impl Arg {
-    pub(super) fn template_description<const N: usize>(&self, line: &mut Line<N>, long: bool, message: &Text) {
+    pub(super) fn template_description<const N: usize>(&self, line: &mut Line<N>, long: bool, message: &Text, indent: bool) {
         expanded(line, message);
         let default = !self.default.is_empty() && !self.hide_default;
         let count = self.visible_count();
         if !default && count == 0 { return; }
         if message.len > 0 {
-            if long { line.text(b"\n          \n          "); } else { line.byte(32); }
+            if long && indent { line.text(b"\n          \n          "); } else if long { line.text(b"\n\n"); } else { line.byte(32); }
         }
         if default {
             line.text(b"[default: ");
             self.default.write(line);
             line.byte(b']');
             if count != 0 {
-                if long { line.text(b"\n          "); } else { line.byte(32); }
+                if long && indent { line.text(b"\n          "); } else if long { line.byte(10); } else { line.byte(32); }
             }
         }
         if count != 0 { self.write_aliases(line); }
@@ -205,9 +207,39 @@ impl Command {
     }
     pub fn get_subcommand_value_name(&self) -> Result<&Text, Missing> { present(&self.root.help.command_name) }
 
+    /// Width zero disables wrapping, including a configured maximum.
+    pub fn term_width(mut self, width: usize) -> Self {
+        self.root.help.term = width;
+        self.root.help.fixed = true;
+        self
+    }
+
+    /// Limit the deterministic 100-column fallback when no fixed width is set.
+    pub fn max_term_width(mut self, width: usize) -> Self {
+        self.root.help.max_term = width;
+        self.root.help.capped = true;
+        self
+    }
+
+    // Parent settings propagate independently, as in Clap. A zero result
+    // keeps the original compact renderer when neither setting was supplied.
+    fn terminal(&self, mut id: usize) -> usize {
+        let mut fixed = 0usize;
+        let mut cap = 0usize;
+        loop {
+            let node = self.node(id);
+            let h = &node.help;
+            if h.fixed { fixed = if h.term == 0 { 18446744073709551615 } else { h.term }; }
+            if h.capped { cap = if h.max_term == 0 || h.max_term > 100 { 100 } else { h.max_term }; }
+            if id == 0 { break; }
+            id = node.parent;
+        }
+        if fixed != 0 { fixed } else { cap }
+    }
+
     pub(super) fn grouped_help(&self, id: usize) -> bool {
         let spec = self.node(id);
-        if spec.help.ordered || spec.help.commands_heading.len > 0 || spec.help.command_name.len > 0 { return true; }
+        if self.terminal(id) != 0 || spec.help.ordered || spec.help.commands_heading.len > 0 || spec.help.command_name.len > 0 { return true; }
         let mut i = 0usize;
         while i < spec.len {
             if spec.args[i].heading.len > 0 { return true; }
@@ -218,6 +250,7 @@ impl Command {
 
     pub(super) fn custom_help<const N: usize>(&self, id: usize, long: bool, out: &mut [u8; N]) -> Result<usize, Error> {
         let spec = self.node(id);
+        let terminal = self.terminal(id);
         let mut h = spec.help;
         if !h.custom() {
             h.set(b"{before-help}{about-with-newline}\n{usage-heading} {usage}\n\n{all-args}{after-help}", false);
@@ -236,28 +269,29 @@ impl Command {
             if i == h.len || h.template[i] != b'}' { continue; }
             let tag = Text::read(&h.template, from, i);
             i += 1;
-            if tag.is(b"name") && h.display_name.len > 0 { expanded(&mut line, &h.display_name); }
+            if tag.is(b"name") && h.display_name.len > 0 { paragraph(&mut line, &h.display_name, terminal); }
             else if tag.is(b"name") || tag.is(b"bin") { self.path_name(id, &mut line, b'-'); }
             else if tag.is(b"version") {
                 let (short, detail) = self.versions(id);
-                if short.len > 0 { short.write(&mut line); } else { detail.write(&mut line); }
+                let version = if short.len > 0 { short } else { detail };
+                wrapped(&mut line, &version.bytes, version.len, terminal, 0);
             } else if tag.is(b"author") || tag.is(b"author-section") || tag.is(b"author-with-newline") {
                 if h.author.len > 0 {
                     if tag.is(b"author-section") { line.byte(10); }
-                    h.author.write(&mut line);
+                    wrapped(&mut line, &h.author.bytes, h.author.len, terminal, 0);
                     if !tag.is(b"author") { line.byte(10); }
                 }
             } else if tag.is(b"about") || tag.is(b"about-section") || tag.is(b"about-with-newline") {
                 let value = if long && spec.long_about.len > 0 { &spec.long_about } else { &spec.about };
                 if value.len > 0 {
                     if tag.is(b"about-section") { line.byte(10); }
-                    expanded(&mut line, value);
+                    paragraph(&mut line, value, terminal);
                     if !tag.is(b"about") { line.byte(10); }
                 }
-            } else if tag.is(b"before-help") { h.before(&mut line, long); }
+            } else if tag.is(b"before-help") { h.before(&mut line, long, terminal); }
             else if tag.is(b"after-help") {
                 let text = h.ending(long);
-                if text.len > 0 { line.text(b"\n\n"); expanded(&mut line, text); }
+                if text.len > 0 { line.text(b"\n\n"); paragraph(&mut line, text, terminal); }
             } else if tag.is(b"tab") { line.text(b"  "); }
             else if tag.is(b"usage-heading") { line.text(b"Usage:"); }
             else if tag.is(b"usage") { self.synopsis(id, &mut line); }
@@ -384,9 +418,77 @@ impl Command {
         SortKey::new(arg.display, arg.long, false)
     }
 
+    // Measure descriptions before choosing a layout for the entire section.
+    // Clap excludes the separator before default and alias annotations.
+    fn description(&self, id: usize, index: usize, commands: bool, long: bool,
+        terminal: usize, line: &mut Line<2048>) -> usize {
+        let mut separator = 0usize;
+        if commands {
+            if index == 8 {
+                line.text(b"Print this message or the help of the given subcommand(s)");
+            } else {
+                let c = &self.children[index];
+                let about = if c.about.len > 0 { &c.about } else { &c.long_about };
+                expanded(line, about);
+                if c.has_visible_aliases() {
+                    if about.len > 0 { line.byte(32); separator = 1; }
+                    c.write_aliases(line);
+                }
+            }
+        } else if index == 8 {
+            line.text(b"Print help");
+            if self.has_long_help(id) {
+                if long { line.text(b" (see a summary with '-h')"); }
+                else { line.text(b" (see more with '--help')"); }
+            }
+        } else if index == 9 { line.text(b"Print version"); }
+        else {
+            let a = &self.node(id).args[index];
+            let text = a.description_text(long);
+            if text.len > 0 && (a.visible_count() > 0 || (!a.default.is_empty() && !a.hide_default)) {
+                separator = 1;
+            }
+            a.template_description(line, long, text, terminal == 0);
+        }
+        line.len - separator
+    }
+
+    fn stacked(&self, id: usize, commands: bool, rows: &[usize; 10], used: usize,
+        width: usize, terminal: usize) -> bool {
+        let taken = width + 4;
+        // Only stack when the labels fit and consume more than 40%.
+        if terminal < taken || terminal >= (taken * 5 + 1) / 2 { return false; }
+        let mut i = 0usize;
+        while i < used {
+            let mut text = Line { buf: [0u8; 2048], len: 0, full: false };
+            if self.description(id, rows[i], commands, false, terminal, &mut text) > terminal - taken { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    fn help_row<const N: usize>(&self, id: usize, index: usize, commands: bool, long: bool,
+        next_line: bool, width: usize, terminal: usize, line: &mut Line<N>) {
+        line.text(b"  ");
+        let start = line.len;
+        if commands {
+            if index == 8 { line.text(b"help"); } else { self.children[index].write_heading(line); }
+        } else if index == 8 { line.text(b"-h, --help"); }
+        else if index == 9 { line.text(b"-V, --version"); }
+        else { label_arg(&self.node(id).args[index], line); }
+        let n = line.len - start;
+        if next_line { line.byte(10); pad(line, 10); }
+        else if n < width + 2 { pad(line, width + 2 - n); }
+        let mut text = Line { buf: [0u8; 2048], len: 0, full: false };
+        self.description(id, index, commands, long, terminal, &mut text);
+        if text.full { line.full = true; return; }
+        wrapped(line, &text.buf, text.len, terminal, if next_line { 10 } else { width + 4 });
+    }
+
     fn sections<const N: usize>(&self, id: usize, tag: &Text, long: bool, line: &mut Line<N>) {
         let spec = self.node(id);
         let flags = self.switches(id);
+        let terminal = self.terminal(id);
         let all = tag.is(b"all-args");
         let mut previous = false;
         if (all || tag.is(b"subcommands")) && self.visible_children(id) {
@@ -412,29 +514,13 @@ impl Command {
             }
             if flags.help_subcommand { rows[used] = 8; used += 1; }
             self.sort_rows(id, &mut rows, used, true);
+            let next_line = spec.help.next_line || self.stacked(id, true, &rows, used, width, terminal);
             i = 0;
             while i < used {
                 if previous { line.byte(10); }
                 previous = true;
-                line.text(b"  ");
-                let index = rows[i];
+                self.help_row(id, rows[i], true, false, next_line, width, terminal, line);
                 i += 1;
-                if index == 8 {
-                    line.text(b"help");
-                    if spec.help.next_line { line.byte(10); pad(line, 10); } else { pad(line, width - 2); }
-                    line.text(b"Print this message or the help of the given subcommand(s)");
-                    continue;
-                }
-                let c = &self.children[index];
-                c.write_heading(line);
-                let about = if c.about.len > 0 { &c.about } else { &c.long_about };
-                if spec.help.next_line { line.byte(10); pad(line, 10); }
-                else { pad(line, width + 2 - c.heading_width()); }
-                expanded(line, about);
-                if c.has_visible_aliases() {
-                    if about.len > 0 { line.byte(32); }
-                    c.write_aliases(line);
-                }
             }
         }
         let (slots, count) = match spec.positions() { Ok(v) => v, _ => return };
@@ -486,6 +572,7 @@ impl Command {
                 if width < 13 { width = 13; }
             }
             if used == 0 { continue; }
+            if !next_line { next_line = self.stacked(id, false, &rows, used, width, terminal); }
             if !pos { self.sort_rows(id, &mut rows, used, false); }
             if all {
                 if previous { line.text(b"\n\n"); }
@@ -496,26 +583,62 @@ impl Command {
             i = 0;
             while i < used {
                 if i != 0 { line.byte(10); if long { line.byte(10); } }
-                line.text(b"  ");
-                let start = line.len;
-                let index = rows[i];
-                if index == 8 { line.text(b"-h, --help"); }
-                else if index == 9 { line.text(b"-V, --version"); }
-                else { label_arg(&spec.args[index], line); }
-                let n = line.len - start;
-                if next_line { line.byte(10); pad(line, 10); }
-                else if n < width + 2 { pad(line, width + 2 - n); }
-                if index == 8 {
-                    line.text(b"Print help");
-                    if self.has_long_help(id) {
-                        if long { line.text(b" (see a summary with '-h')"); }
-                        else { line.text(b" (see more with '--help')"); }
-                    }
-                }
-                else if index == 9 { line.text(b"Print version"); }
-                else { spec.args[index].write_description(line, long, true); }
+                self.help_row(id, rows[i], false, long, next_line, width, terminal, line);
                 i += 1;
             }
+        }
+    }
+}
+
+fn paragraph<const N: usize>(line: &mut Line<N>, text: &Text, terminal: usize) {
+    let mut raw = Line { buf: [0u8; 48], len: 0, full: false };
+    expanded(&mut raw, text);
+    wrapped(line, &raw.buf, raw.len, terminal, 0);
+}
+
+// Break on ASCII spaces. Keep a long word intact even at widths smaller
+// than the indent. Explicit line breaks reset the paragraph indentation.
+fn wrapped<const N: usize, const M: usize>(out: &mut Line<N>, bytes: &[u8; M],
+    mut len: usize, terminal: usize, indent: usize) {
+    let mut i = 0usize;
+    if terminal == 0 {
+        while i < len { out.byte(bytes[i]); i += 1; }
+        return;
+    }
+    while len > 0 && space(bytes[len - 1]) { len -= 1; }
+    while i < len {
+        let mut leading = 0usize;
+        while i < len && bytes[i] == 32 { leading += 1; i += 1; }
+        let mut col = indent + leading;
+        let mut gap = leading;
+        let mut first = true;
+        while i < len && bytes[i] != 10 {
+            let start = i;
+            let mut size = 0usize;
+            while i < len && bytes[i] != 32 && bytes[i] != 10 {
+                if bytes[i] < 128 || bytes[i] >= 192 { size += 1; }
+                i += 1;
+            }
+            if !first && col + gap + size > terminal {
+                out.byte(10);
+                pad(out, indent + leading);
+                col = indent + leading;
+            } else {
+                pad(out, gap);
+                if !first { col += gap; }
+            }
+            let mut j = start;
+            while j < i { out.byte(bytes[j]); j += 1; }
+            col += size;
+            first = false;
+            gap = 0;
+            while i < len && bytes[i] == 32 { gap += 1; i += 1; }
+        }
+        if i < len {
+            pad(out, gap);
+            out.byte(10);
+            pad(out, indent);
+            i += 1;
         }
     }
 }

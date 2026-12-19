@@ -702,7 +702,7 @@ without retaining matches or writing inferred indices back to the builder.
 
 Use a template to select the order and headings of the help sections.
 When a command uses custom headings, a subcommand placeholder or
-display ordering, Rally uses the grouped layout automatically. Commands
+display ordering or a width setting, Rally uses the grouped layout automatically. Commands
 without these settings or a template keep the compact layout.
 
 ```rattle
@@ -758,6 +758,30 @@ Templates and overrides hold 512 bytes per command. Individual metadata
 fields hold 48 bytes each. Rendering uses the caller's buffer size as a
 limit on intermediate text, including whitespace before trimming. On
 failure it leaves the buffer untouched. Empty metadata counts as absent.
-Columns count bytes. Terminal-width wrapping, styled output and Clap's
-full usage inference are still limited. See
+Styled output and full usage inference remain limited. See the
 [template tests](tests/template.rt).
+
+### Help width
+
+Use `Command::term_width(40)` to wrap help at 40 columns. A fixed width
+takes precedence over `max_term_width`, even when set to zero to disable
+wrapping. With only `max_term_width(n)`, Rally limits a deterministic
+100-column default to `n` columns. A zero maximum leaves that default
+uncapped. Both settings propagate to subcommands. Parent settings take
+precedence independently for each setting.
+
+```rattle
+let app = Command::new(b"jobs").term_width(32)
+    .arg(Arg::new(b"format").short(b'f').long(b"format")
+        .help(b"Choose how to display the result")
+        .default_value(b"plain"));
+```
+
+If a section's labels fit but use more than 40% of the columns and a
+description would overflow, the section moves its descriptions below
+the labels. Lines break at ASCII spaces. A word wider than the available
+space stays intact. Explicit line breaks and `{n}` preserve indentation.
+Usage lines and labels can exceed the configured width. Label alignment
+counts bytes and word wrapping counts UTF-8 code points. Wide glyphs,
+combining marks and terminal control sequences can differ from Clap.
+See the [width and inheritance tests](tests/headings.rt).

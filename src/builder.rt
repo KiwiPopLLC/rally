@@ -843,11 +843,13 @@ impl Arg {
         if let ArgAction::Count = self.action { out.text(b"..."); }
     }
 
+    fn description_text(&self, long: bool) -> &Text {
+        if self.long_help.len > 0 && (long || self.help.len == 0) { &self.long_help } else { &self.help }
+    }
+
     fn write_description<const N: usize>(&self, out: &mut Line<N>, long: bool, template: bool) {
-        let message = if self.long_help.len > 0 && (long || self.help.len == 0) {
-            &self.long_help
-        } else { &self.help };
-        if template { self.template_description(out, long, message); return; }
+        let message = self.description_text(long);
+        if template { self.template_description(out, long, message, true); return; }
         if message.len != 0 { out.text(b"  "); message.write(out); }
         if self.visible_count() != 0 {
             out.byte(32);
@@ -1701,7 +1703,7 @@ impl Command {
             while i < line.len { out[i] = line.buf[i]; i += 1; }
             return Ok(line.len);
         }
-        if full { spec.help.before(&mut line, long); }
+        if full { spec.help.before(&mut line, long, 0); }
         if topic {
             line.text(b"Print this message or the help of the given subcommand(s)\n\nUsage: ");
         } else if !version {
