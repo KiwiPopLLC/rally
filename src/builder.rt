@@ -163,6 +163,7 @@ pub struct Arg {
     pub(crate) has_default: bool,
     pub(crate) delimiter: u8,
     pub(crate) allow_hyphens: bool,
+    pub(crate) equals: bool,
     value_name: Text,
     help: Text,
     valid: bool,
@@ -177,7 +178,7 @@ impl Arg {
             short_aliases: [0u8; 4], short_count: 0,
             parser: ValueParser::String, required: false, conflict: Text::empty(),
             dependency: Text::empty(), env: Text::empty(), default: Text::empty(), has_default: false,
-            delimiter: 0, allow_hyphens: false, value_name: name, help: Text::empty(), valid: true,
+            delimiter: 0, allow_hyphens: false, equals: false, value_name: name, help: Text::empty(), valid: true,
         }
     }
 
@@ -276,6 +277,8 @@ impl Arg {
     pub fn action(mut self, action: ArgAction) -> Arg { self.action = action; self }
     pub fn required(mut self, yes: bool) -> Arg { self.required = yes; self }
     pub fn value_parser(mut self, parser: ValueParser) -> Arg { self.parser = parser; self }
+    pub fn require_equals(mut self, yes: bool) -> Arg { self.equals = yes; self }
+    pub fn is_require_equals_set(&self) -> bool { self.equals }
     pub fn allow_hyphen_values(mut self, yes: bool) -> Arg { self.allow_hyphens = yes; self }
 
     pub fn value_delimiter(mut self, delimiter: u8) -> Arg {
@@ -324,6 +327,7 @@ impl Arg {
     fn valid_arg(&self) -> bool {
         if !self.valid || !self.id.label() || !self.value_name.label()
             || !self.default.valid || !self.help.valid { return false; }
+        if self.equals && (self.positional() || !self.action.takes_values()) { return false; }
         if self.has_short(b'h') || self.has_long(&Text::from(b"help")) { return false; }
         if self.positional() && (self.alias_count > 0 || self.short_count > 0) { return false; }
         let mut i = 0usize;
@@ -368,7 +372,7 @@ impl Arg {
             self.long.write(out);
         }
         if self.action.takes_values() {
-            if !self.positional() { out.byte(b' '); }
+            if !self.positional() { out.byte(if self.equals { b'=' } else { b' ' }); }
             out.byte(b'<');
             self.value_name.write(out);
             out.byte(b'>');

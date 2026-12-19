@@ -6,7 +6,7 @@ use crate::builder::Text;
 pub enum ErrorKind {
     InvalidDefinition, InvalidLength, UnknownCommand, UnknownArgument,
     InvalidSubcommand, MissingSubcommand, MissingRequiredArgument,
-    MissingValue, InvalidValue, ValueValidation, ArgumentConflict,
+    NoEquals, MissingValue, InvalidValue, ValueValidation, ArgumentConflict,
     TooManyValues, TooLong, DisplayHelp, DisplayVersion, BufferTooSmall,
 }
 

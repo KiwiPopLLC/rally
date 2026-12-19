@@ -182,6 +182,15 @@ fn definitions(spec: &Command) -> u8 {
 }
 
 pub fn run() -> u8 {
+    let strict = Command::new(b"app").arg(Arg::new(b"out").long(b"out").short(b'o').require_equals(true));
+    match strict.try_get_matches_from(b"app --out file") {
+        Err(Error { kind: ErrorKind::NoEquals, offset: 4, .. }) => {}, _ => return 201,
+    }
+    match strict.try_get_matches_from(b"app -ofile") {
+        Err(Error { kind: ErrorKind::NoEquals, .. }) => {}, _ => return 202,
+    }
+    if let Err(_) = strict.try_get_matches_from(b"app -o=file") { return 203; }
+    if let Err(_) = strict.try_get_matches_from(b"app --out=file") { return 204; }
     let arg = Arg::new(b"debug").long(b"debug").alias(b"log").visible_alias(b"trace")
         .short(b'd').short_alias(b'D').action(ArgAction::Count);
     let aliases = Command::new(b"app").arg(arg);

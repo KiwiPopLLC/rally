@@ -28,6 +28,9 @@ impl<'a, const N: usize> Input<'a, N> {
     }
 
     fn value(&mut self, spec: &Spec, arg: &Arg, hits: &mut Matches, token: &Word, from: usize) -> Result<(), Error> {
+        if arg.equals && (from == token.end || self.bytes[from] != b'=') {
+            return Err(spec.error(ErrorKind::NoEquals, token.start, arg.id));
+        }
         let value = if from < token.end {
             let start = if self.bytes[from] == b'=' { from + 1 } else { from };
             Word { start, end: token.end }
