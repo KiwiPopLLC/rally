@@ -156,6 +156,8 @@ pub struct Arg {
     pub(crate) action: ArgAction,
     pub(crate) parser: ValueParser,
     pub(crate) required: bool,
+    overrides: [Text; 4],
+    override_count: usize,
     pub(crate) conflict: Text,
     pub(crate) dependency: Text,
     pub(crate) env: Text,
@@ -176,6 +178,7 @@ impl Arg {
             id: name, long: Text::empty(), short: 0, action: ArgAction::Set,
             aliases: [Text::empty(); 4], alias_count: 0, visible: [false; 4],
             short_aliases: [0u8; 4], short_count: 0,
+            overrides: [Text::empty(); 4], override_count: 0,
             parser: ValueParser::String, required: false, conflict: Text::empty(),
             dependency: Text::empty(), env: Text::empty(), default: Text::empty(), has_default: false,
             delimiter: 0, allow_hyphens: false, equals: false, value_name: name, help: Text::empty(), valid: true,
@@ -310,6 +313,23 @@ impl Arg {
         self
     }
 
+    pub fn overrides_with<const N: usize>(mut self, id: &[u8; N]) -> Arg {
+        let key = Text::from(id);
+        if !key.label() || self.override_count == 4 { self.valid = false; return self; }
+        self.overrides[self.override_count] = key;
+        self.override_count += 1;
+        self
+    }
+
+    pub(crate) fn overrides(&self, id: &Text) -> bool {
+        let mut i = 0usize;
+        while i < self.override_count {
+            if self.overrides[i].same(id) { return true; }
+            i += 1;
+        }
+        false
+    }
+
     pub fn conflicts_with<const N: usize>(mut self, id: &[u8; N]) -> Arg {
         self.conflict = Text::from(id);
         if !self.conflict.label() { self.valid = false; }
@@ -344,7 +364,7 @@ impl Arg {
         if self.conflict.len != 0 && self.conflict.same(&self.dependency) { return false; }
         if !self.action.takes_values() && (self.positional() || self.has_default) { return false; }
         if self.delimiter != 0 {
-            if let ArgAction::Append = self.action {} else { return false; }
+            if !self.action.takes_values() { return false; }
         }
         match &self.parser {
             ValueParser::U32 { min, max } => if *min > *max { return false; },
@@ -462,6 +482,7 @@ impl ArgGroup {
 
 #[derive(Copy, Drop)]
 pub(crate) struct Spec {
+    pub(crate) override_self: bool,
     pub(crate) groups: [ArgGroup; 4],
     pub(crate) group_count: usize,
     // Zero is the top-level command. Node i+1 is children[i].
@@ -478,7 +499,7 @@ pub(crate) struct Spec {
 impl Spec {
     fn new(name: Text) -> Spec {
         Spec {
-            parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
+            override_self: false, parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
             groups: [ArgGroup::new(b""); 4], group_count: 0,
             args: [Arg::new(b""); 8], len: 0, valid: true,
         }
@@ -540,6 +561,11 @@ impl Spec {
                 if let Err(e) = crate::parser::validate_default(self, arg) { return Err(e); }
             }
             if self.version.len != 0 && (arg.has_short(b'V') || arg.has_long(&Text::from(b"version"))) { return Err(invalid); }
+            let mut target = 0usize;
+            while target < arg.override_count {
+                if !self.contains(&arg.overrides[target]) { return Err(invalid); }
+                target += 1;
+            }
             if arg.conflict.len > 0 && !self.contains(&arg.conflict) { return Err(invalid); }
             if arg.dependency.len > 0 && !self.contains(&arg.dependency) { return Err(invalid); }
             if arg.positional() {
@@ -629,6 +655,13 @@ impl Command {
         }
         self
     }
+
+    pub fn args_override_self(mut self, yes: bool) -> Command {
+        self.root.override_self = yes;
+        self
+    }
+
+    pub fn is_args_override_self(&self) -> bool { self.root.override_self }
 
     pub fn subcommand_required(mut self, yes: bool) -> Command { self.root.required = yes; self }
 

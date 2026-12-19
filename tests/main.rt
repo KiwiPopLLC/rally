@@ -1,3 +1,4 @@
+mod overrides;
 mod groups;
 mod nested;
 mod environment;
@@ -74,6 +75,8 @@ fn renamed() -> u8 {
 }
 
 fn main() -> u8 {
+    let overrides_rc = overrides::run();
+    if overrides_rc != 0 { return overrides_rc; }
     let g = groups::run();
     if g != 0 { return g; }
     let code = nested::run();

@@ -16,7 +16,7 @@ pub struct Missing {}
 struct Hit { first: bool, id: Text, value: Value, source: ValueSource, offset: usize }
 
 #[derive(Copy, Drop)]
-pub struct Matches { hits: [Hit; 120], len: usize }
+pub struct Matches { pub(crate) override_self: bool, hits: [Hit; 120], len: usize }
 
 #[derive(Drop)]
 pub struct Values<'a> { matches: &'a Matches, key: Text, index: usize, back: usize }
@@ -113,7 +113,7 @@ impl ArgMatches {
 impl Matches {
     fn new() -> Matches {
         let empty = Hit { first: true, id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
-        Matches { hits: [empty; 120], len: 0 }
+        Matches { override_self: false, hits: [empty; 120], len: 0 }
     }
 
     pub(crate) fn find(&self, id: &Text) -> Result<usize, Missing> {
@@ -183,7 +183,44 @@ impl Matches {
         Ok(())
     }
 
+    // Eliminate entire occurrences, including all delimiter-separated values.
+    // Append and Count accumulate on repetition even with args_override_self.
+    fn resolve_overrides(&mut self, spec: &Spec, arg: &Arg) {
+        let mut i = 0usize;
+        while i < spec.len {
+            let other = &spec.args[i];
+            i += 1;
+            if arg.id.same(&other.id) {
+                if arg.positional() || !(self.override_self || arg.overrides(&arg.id)) { continue; }
+                match arg.action { ArgAction::Count | ArgAction::Append => continue, _ => {} }
+            } else if !arg.overrides(&other.id) && !other.overrides(&arg.id) { continue; }
+            let mut write = 0usize;
+            let mut read = 0usize;
+            while read < self.len {
+                if !self.hits[read].id.same(&other.id) {
+                    self.hits[write] = self.hits[read];
+                    write += 1;
+                }
+                read += 1;
+            }
+            self.len = write;
+        }
+    }
+
+    fn waived(&self, spec: &Spec, arg: &Arg) -> bool {
+        let mut i = 0usize;
+        while i < spec.len {
+            let other = &spec.args[i];
+            if (arg.overrides(&other.id) || other.overrides(&arg.id)
+                || arg.conflict.same(&other.id) || other.conflict.same(&arg.id))
+                && self.explicit(&other.id) { return true; }
+            i += 1;
+        }
+        false
+    }
+
     pub(crate) fn flag(&mut self, spec: &Spec, arg: &Arg, offset: usize) -> Result<(), Error> {
+        self.resolve_overrides(spec, arg);
         if let Ok(i) = self.find(&arg.id) {
             if let ArgAction::Count = arg.action {
                 if let Value::U32(count) = self.hits[i].value {
@@ -206,6 +243,7 @@ impl Matches {
     pub(crate) fn values<const N: usize>(
         &mut self, spec: &Spec, arg: &Arg, input: &[u8; N], word: &Word, source: ValueSource
     ) -> Result<(), Error> {
+        if let ValueSource::CommandLine = source { self.resolve_overrides(spec, arg); }
         if let ArgAction::Set = arg.action {
             if self.explicit(&arg.id) {
                 return Err(spec.error(ErrorKind::ArgumentConflict, word.start, arg.id));
@@ -326,7 +364,7 @@ impl Matches {
                 if arg.dependency.len != 0 && !self.explicit(&arg.dependency) {
                     return Err(spec.error(ErrorKind::MissingRequiredArgument, offset, arg.dependency));
                 }
-            } else if arg.required {
+            } else if arg.required && !self.waived(spec, arg) {
                 return Err(spec.error(ErrorKind::MissingRequiredArgument, end, arg.id));
             } else if arg.has_default {
                 let word = Word { start: 0, end: arg.default.len };

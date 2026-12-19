@@ -37,7 +37,7 @@ Parsing and rendering borrow the definition. Matches own their values.
   to accept a separate option value starting with a dash. Unnamed
   positionals follow declaration order. Use `--` to end option processing.
 - Actions include `Set`, `SetTrue`, `SetFalse`, `Count` and `Append`.
-  Appended values can also use `value_delimiter`. Values support byte
+  Set and Append values support `value_delimiter`. Values support byte
   text, booleans (`0`, `1`, `true`, `false`), inclusive decimal `u32`
   ranges and exact choices via `ValueParser::one_of(b"text,json")`.
 - `required`, `requires_arg` and `conflicts_with` check explicit inputs.
@@ -315,3 +315,18 @@ Each command stores up to four groups of eight members each. The original
 24 ordinary match slots are separate from the space reserved for group
 IDs. Usage lists required alternatives and spells out optional flags
 individually where Clap may collapse them into `[OPTIONS]`.
+
+### Repeated options
+
+Use `Command::args_override_self(true)` for last-occurrence wins on
+Set, SetTrue and SetFalse options in the command and its subcommands.
+Append still accumulates and Count still increments. A replacement
+discards all values from the previous occurrence, including those
+split by `value_delimiter`. Positionals keep their usual rules.
+
+`Arg::overrides_with(b"other")` makes two command-line options replace
+each other in either order. Use the argument's own ID to allow repetition
+for just that option. Chain up to four IDs per argument. Each target
+must be an argument in the same command. After resolution, a missing
+overridden option can receive its default. A required argument is waived
+when its overriding or conflicting alternative is present.

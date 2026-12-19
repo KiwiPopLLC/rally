@@ -100,6 +100,7 @@ impl<'a, const N: usize> Input<'a, N> {
         let mut id = 0usize;
         let mut path = [0usize; 9];
         let mut result = ArgMatches::new(command.root.name);
+        result.levels[0].override_self = command.root.override_self;
         let mut options = true;
         while self.cursor < self.len {
             let word = self.word();
@@ -111,6 +112,8 @@ impl<'a, const N: usize> Input<'a, N> {
                     id = child;
                     result.depth += 1;
                     path[result.depth] = id;
+                    result.levels[result.depth].override_self =
+                        result.levels[result.depth - 1].override_self || command.node(id).override_self;
                     result.names[result.depth] = command.node(id).name;
                     continue;
                 }
