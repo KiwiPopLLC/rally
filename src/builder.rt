@@ -144,7 +144,27 @@ impl ValueParser {
 }
 
 #[derive(Copy, Drop)]
-pub(crate) enum Trigger { RequiredIf, Unless, RequiresIf }
+pub(crate) enum Trigger { RequiredIf, Unless, RequiresIf, DefaultIf(bool, DefaultValue) }
+
+#[derive(Copy, Drop)]
+pub enum ArgPredicate { IsPresent, Equals(Text) }
+
+pub trait IntoPredicate { fn predicate(self) -> ArgPredicate; }
+impl IntoPredicate for ArgPredicate { fn predicate(self) -> ArgPredicate { self } }
+impl<'a, const N: usize> IntoPredicate for &'a [u8; N] {
+    fn predicate(self) -> ArgPredicate { ArgPredicate::Equals(Text::from(self)) }
+}
+
+#[derive(Copy, Drop)]
+pub enum DefaultValue { None, Some(Text) }
+
+pub trait IntoDefault { fn into_default(self) -> DefaultValue; }
+impl IntoDefault for DefaultValue {
+    fn into_default(self) -> DefaultValue { self }
+}
+impl<'a, const N: usize> IntoDefault for &'a [u8; N] {
+    fn into_default(self) -> DefaultValue { DefaultValue::Some(Text::from(self)) }
+}
 
 #[derive(Copy, Drop)]
 pub(crate) struct Condition {
@@ -322,6 +342,16 @@ impl Arg {
         self.env = Text::from(name);
         if !self.env.label() { self.valid = false; }
         self
+    }
+
+    pub fn default_value_if<const N: usize, P: IntoPredicate, V: IntoDefault>(
+        self, id: &[u8; N], predicate: P, value: V,
+    ) -> Arg {
+        let default = value.into_default();
+        match predicate.predicate() {
+            ArgPredicate::IsPresent => self.condition(Trigger::DefaultIf(true, default), Text::from(id), Text::empty()),
+            ArgPredicate::Equals(key) => self.condition(Trigger::DefaultIf(false, default), Text::from(id), key),
+        }
     }
 
     pub fn default_value<const N: usize>(mut self, value: &[u8; N]) -> Arg {
@@ -680,7 +710,15 @@ impl Spec {
             }
             let mut condition = 0usize;
             while condition < arg.condition_count {
-                if !self.contains(&arg.conditions[condition].id) { return Err(invalid); }
+                let c = &arg.conditions[condition];
+                if !self.contains(&c.id) { return Err(invalid); }
+                if let Trigger::DefaultIf(_, value) = c.trigger {
+                    if !arg.action.takes_values() || arg.required { return Err(invalid); }
+                    if let DefaultValue::Some(text) = value {
+                        if !text.valid { return Err(invalid); }
+                        if let Err(e) = crate::parser::validate_value(self, arg, &text) { return Err(e); }
+                    }
+                }
                 condition += 1;
             }
             if arg.conflict.len > 0 && !self.contains(&arg.conflict) { return Err(invalid); }

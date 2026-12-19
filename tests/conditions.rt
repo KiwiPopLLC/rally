@@ -1,3 +1,4 @@
+use rally::builder::DefaultValue;
 use rally::{Arg, ArgAction, ValueParser};
 use rally::builder::Command;
 use rally::error::{Error, ErrorKind};
@@ -9,6 +10,8 @@ fn missing<const N: usize>(cmd: &Command, bytes: &[u8; N]) -> bool {
 }
 
 pub fn run() -> u8 {
+    let rc = conditional_defaults();
+    if rc != 0 { return rc; }
     let cmd = Command::new(b"t")
         .arg(Arg::new(b"mode").short(b'm').action(ArgAction::Append)
             .value_parser(ValueParser::range(0, 10)).default_value(b"01").env(b"MODE")
@@ -45,4 +48,36 @@ pub fn run() -> u8 {
     match limit.try_get_matches_from(b"t") {
         Err(Error { kind: ErrorKind::InvalidDefinition, .. }) => 0, _ => 195,
     }
+}
+
+fn default_is<const N: usize>(cmd: &Command, bytes: &[u8; N], value: u32) -> bool {
+    let m = match cmd.try_get_matches_from(bytes) { Ok(v) => v, _ => return false };
+    match m.value_source(b"size") { Ok(rally::ValueSource::DefaultValue) => {}, _ => return false }
+    match m.get_one(b"size") { Ok(rally::Value::U32(v)) => *v == value, _ => false }
+}
+
+fn conditional_defaults() -> u8 {
+    use rally::builder::ArgPredicate;
+    let mode = Arg::new(b"mode").short(b'm').action(ArgAction::Append).default_value(b"dev");
+    let size = Arg::new(b"size").short(b's').value_parser(ValueParser::range(1, 10))
+        .default_value(b"5").env(b"SIZE")
+        .default_value_if(b"mode", b"dev", b"1")
+        .default_value_if(b"mode", b"off", DefaultValue::None)
+        .default_value_if(b"mode", ArgPredicate::IsPresent, b"8");
+    let cmd = Command::new(b"t").arg(mode).arg(size);
+    if !default_is(&cmd, b"t", 1) || !default_is(&cmd, b"t -m prod", 8) { return 161; }
+    if !default_is(&cmd, b"t -m dev -m off", 1) { return 162; }
+    match cmd.try_get_matches_from(b"t -m off") {
+        Ok(m) => if m.contains_id(b"size") { return 163; }, _ => return 164,
+    }
+    match cmd.try_get_matches_from(b"t -s 3 -m dev") {
+        Ok(m) => match m.get_one(b"size") { Ok(rally::Value::U32(3)) => {}, _ => return 165 }, _ => return 166,
+    }
+    match cmd.try_get_matches_from_with_env(b"t -m off", b"SIZE=7") {
+        Ok(m) => match m.get_one(b"size") { Ok(rally::Value::U32(7)) => {}, _ => return 167 }, _ => return 168,
+    }
+    let reversed = Command::new(b"t").arg(size).arg(mode);
+    if !default_is(&reversed, b"t", 5) || !default_is(&reversed, b"t -m dev", 1) { return 169; }
+    let bad = Command::new(b"t").arg(mode).arg(size.default_value_if(b"mode", b"x", b"99"));
+    match bad.validate() { Err(Error { kind: ErrorKind::InvalidDefinition, .. }) => 0, _ => 170 }
 }

@@ -400,3 +400,19 @@ required arguments, dependencies and required groups when a subcommand
 is selected. Conflicts still apply. `Arg::exclusive(true)` rejects other
 explicit argument IDs and waives ordinary required arguments. Required
 groups are checked independently. See [the settings tests](tests/settings.rt).
+
+### Conditional defaults
+
+`Arg::default_value_if(b"mode", b"dev", b"1")` uses 1 when any matching
+raw mode value equals dev. Use `builder::ArgPredicate::IsPresent` in the
+second position for presence and `builder::DefaultValue::None` in the
+third to suppress a fallback. The first matching condition wins.
+Explicit CLI and environment values for the destination take priority.
+A conditional value retains `ValueSource::DefaultValue`.
+
+As in clap, earlier arguments' defaults are visible when evaluating a
+later default. Required conditions still check explicit input only.
+Conditional defaults share the four-rule limit with conditional
+requirements. They apply to optional value-taking arguments, and the
+builder validates even unused defaults against the destination parser.
+See [the declaration order tests](tests/conditions.rt).

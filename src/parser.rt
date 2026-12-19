@@ -1,5 +1,5 @@
 //! Keep typed values and their original byte offsets, including repeated values.
-use crate::builder::{Arg, ArgAction, Spec, Text, Trigger, ValueParser};
+use crate::builder::{Arg, ArgAction, DefaultValue, Spec, Text, Trigger, ValueParser};
 use crate::error::{Error, ErrorKind};
 use crate::Word;
 
@@ -441,6 +441,25 @@ impl Matches {
         false
     }
 
+    // Conditional defaults see earlier defaults in definition order, while
+    // conditional requirements use explicit input only.
+    fn default_for(&self, arg: &Arg) -> DefaultValue {
+        let mut i = 0usize;
+        while i < arg.condition_count {
+            let c = &arg.conditions[i];
+            if let Trigger::DefaultIf(present, default) = c.trigger {
+                let mut j = 0usize;
+                while j < self.len {
+                    let hit = &self.hits[j];
+                    if hit.id.same(&c.id) && (present || hit.raw.same(&c.value)) { return default; }
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+        if arg.has_default { DefaultValue::Some(arg.default) } else { DefaultValue::None }
+    }
+
     fn needed(&self, arg: &Arg) -> bool {
         let mut unless = false;
         let mut exempt = false;
@@ -453,7 +472,7 @@ impl Matches {
                     unless = true;
                     if self.explicit(&c.id) { exempt = true; }
                 },
-                Trigger::RequiresIf => {},
+                Trigger::RequiresIf | Trigger::DefaultIf(_, _) => {},
             }
             i += 1;
         }
@@ -510,9 +529,9 @@ impl Matches {
                 }
             } else if check_args && self.needed(arg) && !self.waived(spec, arg) {
                 return Err(spec.error(ErrorKind::MissingRequiredArgument, end, arg.id));
-            } else if arg.has_default {
-                let word = Word { start: 0, end: arg.default.len };
-                if let Err(e) = self.values(spec, arg, &arg.default.bytes, &word, ValueSource::DefaultValue) {
+            } else if let DefaultValue::Some(value) = self.default_for(arg) {
+                let word = Word { start: 0, end: value.len };
+                if let Err(e) = self.values(spec, arg, &value.bytes, &word, ValueSource::DefaultValue) {
                     return Err(spec.error(ErrorKind::InvalidDefinition, e.offset, arg.id));
                 }
             } else {
@@ -567,9 +586,13 @@ impl Matches {
 
 /// Validate even defaults that are overridden on this invocation.
 pub(crate) fn validate_default(spec: &Spec, arg: &Arg) -> Result<(), Error> {
+    validate_value(spec, arg, &arg.default)
+}
+
+pub(crate) fn validate_value(spec: &Spec, arg: &Arg, value: &Text) -> Result<(), Error> {
     let mut check = Matches::new();
-    let word = Word { start: 0, end: arg.default.len };
-    match check.values(spec, arg, &arg.default.bytes, &word, ValueSource::DefaultValue) {
+    let word = Word { start: 0, end: value.len };
+    match check.values(spec, arg, &value.bytes, &word, ValueSource::DefaultValue) {
         Ok(()) => Ok(()),
         Err(e) => Err(spec.error(ErrorKind::InvalidDefinition, e.offset, arg.id)),
     }
