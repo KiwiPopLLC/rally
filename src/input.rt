@@ -100,6 +100,35 @@ impl<'a, const N: usize> Input<'a, N> {
         Ok(())
     }
 
+    // Check before mutating hits. An unknown switch can start a trailing
+    // argument, but recognized flags still take precedence before it.
+    fn known_switch(&self, spec: &Spec, token: &Word) -> bool {
+        let mut j = token.start + 1;
+        if self.bytes[j] == b'-' {
+            let start = j + 1;
+            let mut end = start;
+            while end < token.end && self.bytes[end] != b'=' { end += 1; }
+            let name = Text::read(self.bytes, start, end);
+            if name.is(b"help") || (spec.version.len != 0 && name.is(b"version")) { return true; }
+            let mut i = 0usize;
+            while i < spec.len {
+                if spec.args[i].has_long(&name) { return true; }
+                i += 1;
+            }
+            return false;
+        }
+        while j < token.end {
+            let flag = self.bytes[j];
+            if flag == b'h' || (spec.version.len != 0 && flag == b'V') { return true; }
+            let mut i = 0usize;
+            while i < spec.len && !spec.args[i].has_short(flag) { i += 1; }
+            if i == spec.len { return false; }
+            if spec.args[i].action.takes_values() { return true; }
+            j += 1;
+        }
+        true
+    }
+
     fn long(&mut self, spec: &Spec, hits: &mut Matches, token: &Word) -> Result<(), Error> {
         let start = token.start + 2;
         let mut end = start;
@@ -184,20 +213,30 @@ impl<'a, const N: usize> Input<'a, N> {
                 }
                 i += 1;
             }
+            if !options {
+                let mut j = i;
+                while j < spec.len {
+                    if spec.args[j].last { i = j; break; }
+                    j += 1;
+                }
+            }
             if options && word.end - word.start > 1 && self.bytes[word.start] == b'-'
-                && !(i < spec.len && spec.args[i].negative && self.negative(&word)) {
+                && !(i < spec.len && !spec.args[i].last &&
+                    ((spec.args[i].negative && self.negative(&word))
+                    || (spec.args[i].allow_hyphens && !self.known_switch(spec, &word)))) {
                 if self.bytes[word.start + 1] == b'-' {
                     if let Err(e) = self.long(spec, hits, &word) { return Err(e); }
                 } else {
                     if let Err(e) = self.short(spec, hits, &word) { return Err(e); }
                 }
             } else {
-                if i >= spec.len {
+                if i >= spec.len || (options && spec.args[i].last) {
                     let kind = if options && command.has_children(id) {
                         ErrorKind::InvalidSubcommand
                     } else { ErrorKind::UnknownArgument };
                     return Err(spec.error(kind, word.start, Text::read(self.bytes, word.start, word.end)));
                 }
+                if spec.args[i].trailing { options = false; }
                 if let Err(e) = self.occurrence(spec, &spec.args[i], hits, &word, true, options) {
                     return Err(e);
                 }

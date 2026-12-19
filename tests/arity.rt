@@ -9,6 +9,7 @@ fn wrong<const N: usize>(cmd: &Command, input: &[u8; N]) -> bool {
 }
 
 pub fn run() -> u8 {
+    let rc = tails(); if rc != 0 { return rc; }
     let code = boundaries();
     if code != 0 { return code; }
     let pair = Arg::new(b"pair").short(b'p').long(b"pair").num_args(2)
@@ -78,5 +79,32 @@ fn boundaries() -> u8 {
     let m = match cmd.try_get_matches_from(b"do find -type f ; target") { Ok(v) => v, _ => return 234 };
     if m.get_many(b"cmds").len() != 3 { return 235; }
     match m.get_one(b"location") { Ok(Value::Text(t)) => if !t.is(b"target") { return 236; }, _ => return 237 }
+    0
+}
+
+fn tails() -> u8 {
+    let tail = Arg::new(b"args").action(ArgAction::Append).last(true);
+    if !tail.is_last_set() { return 201; }
+    let cmd = Command::new(b"t").arg(Arg::new(b"target").required(true))
+        .arg(Arg::new(b"corpus")).arg(tail);
+    let m = match cmd.try_get_matches_from(b"t tgt -- -v --help") { Ok(m) => m, _ => return 202 };
+    if m.contains_id(b"corpus") || m.get_many(b"args").len() != 2 { return 203; }
+    match cmd.try_get_matches_from(b"t tgt c arg") {
+        Err(Error { kind: ErrorKind::UnknownArgument, .. }) => {}, _ => return 204,
+    }
+    let cmd = Command::new(b"t").arg(Arg::new(b"files").action(ArgAction::Append))
+        .arg(Arg::new(b"args").last(true));
+    let m = match cmd.try_get_matches_from(b"t a b -- -c") { Ok(m) => m, _ => return 205 };
+    if m.get_many(b"files").len() != 2 { return 206; }
+    match m.get_one(b"args") { Ok(Value::Text(t)) => if !t.is(b"-c") { return 207; }, _ => return 208 }
+    let tail = Arg::new(b"args").num_args_range(1, 8).trailing_var_arg(true).allow_hyphen_values(true);
+    if !tail.is_trailing_var_arg_set() { return 209; }
+    let cmd = Command::new(b"t").arg(Arg::new(b"v").short(b'v').action(ArgAction::SetTrue)).arg(tail);
+    let m = match cmd.try_get_matches_from(b"t -v prog --help -- -v") { Ok(m) => m, _ => return 210 };
+    if !m.get_flag(b"v") || m.get_many(b"args").len() != 4 { return 211; }
+    let m = match cmd.try_get_matches_from(b"t --other -v") { Ok(m) => m, _ => return 212 };
+    if m.get_flag(b"v") || m.get_many(b"args").len() != 2 { return 213; }
+    if let Ok(_) = Command::new(b"t").arg(Arg::new(b"x").last(true)).arg(Arg::new(b"y")).validate() { return 214; }
+    if let Ok(_) = Command::new(b"t").arg(Arg::new(b"x").trailing_var_arg(true)).validate() { return 215; }
     0
 }

@@ -218,6 +218,8 @@ pub struct Arg {
     pub(crate) delimiter: u8,
     pub(crate) min_words: usize,
     pub(crate) max_words: usize,
+    pub(crate) last: bool,
+    pub(crate) trailing: bool,
     pub(crate) allow_hyphens: bool,
     pub(crate) negative: bool,
     pub(crate) fold_case: bool,
@@ -240,7 +242,7 @@ impl Arg {
             conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
             condition_count: 0,
             dependency: Text::empty(), env: Text::empty(), default: Text::empty(), has_default: false,
-            min_words: 1, max_words: 1, delimiter: 0, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), valid: true,
+            min_words: 1, max_words: 1, delimiter: 0, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), valid: true,
         }
     }
 
@@ -349,6 +351,10 @@ impl Arg {
 
     pub fn require_equals(mut self, yes: bool) -> Arg { self.equals = yes; self }
     pub fn is_require_equals_set(&self) -> bool { self.equals }
+    pub fn last(mut self, yes: bool) -> Arg { self.last = yes; self }
+    pub fn trailing_var_arg(mut self, yes: bool) -> Arg { self.trailing = yes; self }
+    pub fn is_last_set(&self) -> bool { self.last }
+    pub fn is_trailing_var_arg_set(&self) -> bool { self.trailing }
     pub fn allow_hyphen_values(mut self, yes: bool) -> Arg { self.allow_hyphens = yes; self }
 
     pub fn ignore_case(mut self, yes: bool) -> Arg { self.fold_case = yes; self }
@@ -458,6 +464,7 @@ impl Arg {
         self.condition(Trigger::RequiresIf, Text::from(id), Text::from(value))
     }
 
+    fn appends(&self) -> bool { match self.action { ArgAction::Append => true, _ => false } }
     pub(crate) fn positional(&self) -> bool { self.short == 0 && self.long.len == 0 }
 
     pub fn exclusive(mut self, yes: bool) -> Arg { self.exclusive = yes; self }
@@ -467,6 +474,8 @@ impl Arg {
     pub fn is_global_set(&self) -> bool { self.shared }
 
     fn valid_arg(&self) -> bool {
+        if (self.last || self.trailing) && !self.positional() { return false; }
+        if self.trailing && (self.last || (self.max_words == 1 && !self.appends())) { return false; }
         if self.shared && (self.required || self.positional()) { return false; }
         if !self.valid || !self.id.label() || !self.value_name.label()
             || !self.default.valid || !self.help.valid { return false; }
@@ -730,6 +739,7 @@ impl Spec {
             i += 1;
         }
         i = 0;
+        let mut final_position = false;
         let mut variable = false;
         let mut optional = false;
         while i < self.len {
@@ -761,7 +771,8 @@ impl Spec {
             if arg.conflict.len > 0 && !self.contains(&arg.conflict) { return Err(invalid); }
             if arg.dependency.len > 0 && !self.contains(&arg.dependency) { return Err(invalid); }
             if arg.positional() {
-                if variable || (optional && arg.required) { return Err(invalid); }
+                if final_position || (!arg.last && (variable || (optional && arg.required))) { return Err(invalid); }
+                final_position = arg.last || arg.trailing;
                 if arg.max_words > arg.min_words && arg.terminator.len == 0 { variable = true; }
                 if let ArgAction::Append = arg.action { variable = true; }
                 if !arg.required { optional = true; }
@@ -1049,6 +1060,7 @@ impl Command {
                 }
                 line.byte(b' ');
                 if !arg.required { line.byte(b'['); }
+                if arg.last { line.text(b"-- "); }
                 arg.write(&mut line, false);
                 if !arg.required { line.byte(b']'); }
                 i += 1;

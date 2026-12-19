@@ -444,3 +444,11 @@ range, but the raw iterator reports RawError::TooLong with its byte offset.
 and conditional requirements. It preserves the spelling supplied by
 the caller. Conditional defaults continue to match the original bytes
 exactly. See [the parser tests](tests/conditions.rt).
+
+For wrapper commands, `Arg::last(true)` reserves the final positional for
+values after `--`, skipping any omitted optional positionals. Use
+`Arg::trailing_var_arg(true)` on a final multi-value positional to pass
+everything after its first value through as data, including flags and
+literal `--`. With `allow_hyphen_values(true)`, an unrecognized switch
+can start the tail. Recognized options still work before it. The usual
+arity and 24-value limits apply. See [the boundary tests](tests/arity.rt).
