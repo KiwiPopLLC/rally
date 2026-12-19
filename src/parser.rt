@@ -13,7 +13,7 @@ pub enum ValueSource { CommandLine, EnvVariable, DefaultValue }
 pub struct Missing {}
 
 #[derive(Copy, Drop)]
-struct Hit { raw: Text, first: bool, id: Text, value: Value, source: ValueSource, offset: usize }
+struct Hit { fold_case: bool, raw: Text, first: bool, id: Text, value: Value, source: ValueSource, offset: usize }
 
 #[derive(Copy, Drop)]
 pub struct Matches { pub(crate) override_self: bool, hits: [Hit; 120], len: usize }
@@ -32,22 +32,30 @@ impl<'a> Values<'a> {
         n
     }
 
-    pub fn next_back(&mut self) -> Result<&'a Value, Missing> {
+    fn back_hit(&mut self) -> Result<&'a Hit, Missing> {
         while self.index < self.back {
             self.back -= 1;
             let hit = &self.matches.hits[self.back];
-            if self.key.same(&hit.id) { return Ok(&hit.value); }
+            if self.key.same(&hit.id) { return Ok(hit); }
+        }
+        Err(Missing {})
+    }
+
+    fn front_hit(&mut self) -> Result<&'a Hit, Missing> {
+        while self.index < self.back {
+            let i = self.index;
+            self.index += 1;
+            if self.key.same(&self.matches.hits[i].id) { return Ok(&self.matches.hits[i]); }
         }
         Err(Missing {})
     }
 
     pub fn next(&mut self) -> Result<&'a Value, Missing> {
-        while self.index < self.back {
-            let i = self.index;
-            self.index += 1;
-            if self.key.same(&self.matches.hits[i].id) { return Ok(&self.matches.hits[i].value); }
-        }
-        Err(Missing {})
+        match self.front_hit() { Ok(h) => Ok(&h.value), Err(e) => Err(e) }
+    }
+
+    pub fn next_back(&mut self) -> Result<&'a Value, Missing> {
+        match self.back_hit() { Ok(h) => Ok(&h.value), Err(e) => Err(e) }
     }
 }
 
@@ -177,7 +185,7 @@ impl ArgMatches {
 
 impl Matches {
     fn new() -> Matches {
-        let empty = Hit { raw: Text::empty(), first: true, id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
+        let empty = Hit { fold_case: false, raw: Text::empty(), first: true, id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
         Matches { override_self: false, hits: [empty; 120], len: 0 }
     }
 
@@ -243,7 +251,7 @@ impl Matches {
 
     fn insert(&mut self, spec: &Spec, arg: &Arg, offset: usize, value: Value, source: ValueSource) -> Result<(), Error> {
         if self.len >= 24 { return Err(spec.error(ErrorKind::TooManyValues, offset, arg.id)); }
-        self.hits[self.len] = Hit { raw: spelling(value), first: true, id: arg.id, value, source, offset };
+        self.hits[self.len] = Hit { fold_case: arg.fold_case, raw: spelling(value), first: true, id: arg.id, value, source, offset };
         self.len += 1;
         Ok(())
     }
@@ -436,7 +444,7 @@ impl Matches {
             let hit = &self.hits[i];
             i += 1;
             if let ValueSource::DefaultValue = hit.source { continue; }
-            if id.same(&hit.id) && value.same(&hit.raw) { return true; }
+            if id.same(&hit.id) && value.compare(&hit.raw, hit.fold_case) { return true; }
         }
         false
     }
@@ -561,7 +569,7 @@ impl Matches {
                         return Err(spec.error(ErrorKind::ArgumentConflict, hit.offset, hit.id));
                     }
                     chosen = hit.id;
-                    self.hits[self.len] = Hit { raw: hit.id, first: true, id: g.id, value: Value::Text(hit.id),
+                    self.hits[self.len] = Hit { fold_case: false, raw: hit.id, first: true, id: g.id, value: Value::Text(hit.id),
                         source: hit.source, offset: hit.offset };
                     self.len += 1;
                 }
@@ -657,7 +665,7 @@ fn parse<const N: usize>(
             while i < choices.len {
                 let mut j = i;
                 while j < choices.len && choices.bytes[j] != b',' { j += 1; }
-                if text.matches(&choices.bytes, &Word { start: i, end: j }) { return Ok(Value::Text(text)); }
+                if text.compare(&Text::read(&choices.bytes, i, j), arg.fold_case) { return Ok(Value::Text(text)); }
                 i = j + 1;
             }
             Err(spec.error(ErrorKind::InvalidValue, start, arg.id))
@@ -806,3 +814,53 @@ impl ArgMatches {
         self.root().get_occurrences(id)
     }
 }
+
+/// Original value spellings, after splitting delimiters and before parsing.
+#[derive(Drop)]
+pub struct RawValues<'a> { values: Values<'a> }
+
+#[derive(Copy, Drop)]
+pub enum RawError { End, TooLong(usize) }
+
+fn raw<'a>(item: Result<&'a Hit, Missing>) -> Result<&'a Text, RawError> {
+    match item {
+        Ok(hit) => if hit.raw.valid() { Ok(&hit.raw) } else { Err(RawError::TooLong(hit.offset)) },
+        Err(_) => Err(RawError::End),
+    }
+}
+
+impl<'a> RawValues<'a> {
+    pub fn len(&self) -> usize { self.values.len() }
+    pub fn next(&mut self) -> Result<&'a Text, RawError> { raw(self.values.front_hit()) }
+    pub fn next_back(&mut self) -> Result<&'a Text, RawError> { raw(self.values.back_hit()) }
+}
+
+#[derive(Drop)]
+pub struct RawOccurrences<'a> { groups: Occurrences<'a> }
+
+impl<'a> RawOccurrences<'a> {
+    pub fn next(&mut self) -> Result<RawValues<'a>, Missing> {
+        match self.groups.next() { Ok(values) => Ok(RawValues { values }), Err(e) => Err(e) }
+    }
+    pub fn next_back(&mut self) -> Result<RawValues<'a>, Missing> {
+        match self.groups.next_back() { Ok(values) => Ok(RawValues { values }), Err(e) => Err(e) }
+    }
+}
+
+macro_rules! raw_access {
+    ($ty:ident) => {
+        impl $ty {
+            pub fn get_raw<const N: usize>(&self, id: &[u8; N]) -> Result<RawValues<'_>, Missing> {
+                let values = self.get_many(id);
+                if values.len() == 0 { return Err(Missing {}); }
+                Ok(RawValues { values })
+            }
+            pub fn get_raw_occurrences<const N: usize>(&self, id: &[u8; N]) -> Result<RawOccurrences<'_>, Missing> {
+                if self.get_many(id).len() == 0 { return Err(Missing {}); }
+                Ok(RawOccurrences { groups: self.get_occurrences(id) })
+            }
+        }
+    };
+}
+raw_access!(Matches);
+raw_access!(ArgMatches);

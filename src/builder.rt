@@ -54,6 +54,23 @@ impl Text {
         true
     }
 
+    pub(crate) fn valid(&self) -> bool { self.valid }
+
+    pub(crate) fn compare(&self, other: &Text, fold: bool) -> bool {
+        if !fold { return self.same(other); }
+        if !self.valid || !other.valid || self.len != other.len { return false; }
+        let mut i = 0usize;
+        while i < self.len {
+            let mut a = self.bytes[i];
+            let mut b = other.bytes[i];
+            if a >= 65 && a <= 90 { a += 32; }
+            if b >= 65 && b <= 90 { b += 32; }
+            if a != b { return false; }
+            i += 1;
+        }
+        true
+    }
+
     pub(crate) fn same(&self, other: &Text) -> bool {
         other.valid && self.matches(&other.bytes, &Word { start: 0, end: other.len })
     }
@@ -203,6 +220,7 @@ pub struct Arg {
     pub(crate) max_words: usize,
     pub(crate) allow_hyphens: bool,
     pub(crate) negative: bool,
+    pub(crate) fold_case: bool,
     pub(crate) terminator: Text,
     pub(crate) equals: bool,
     value_name: Text,
@@ -222,7 +240,7 @@ impl Arg {
             conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
             condition_count: 0,
             dependency: Text::empty(), env: Text::empty(), default: Text::empty(), has_default: false,
-            min_words: 1, max_words: 1, delimiter: 0, allow_hyphens: false, negative: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), valid: true,
+            min_words: 1, max_words: 1, delimiter: 0, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), valid: true,
         }
     }
 
@@ -332,6 +350,9 @@ impl Arg {
     pub fn require_equals(mut self, yes: bool) -> Arg { self.equals = yes; self }
     pub fn is_require_equals_set(&self) -> bool { self.equals }
     pub fn allow_hyphen_values(mut self, yes: bool) -> Arg { self.allow_hyphens = yes; self }
+
+    pub fn ignore_case(mut self, yes: bool) -> Arg { self.fold_case = yes; self }
+    pub fn is_ignore_case_set(&self) -> bool { self.fold_case }
 
     pub fn allow_negative_numbers(mut self, yes: bool) -> Arg { self.negative = yes; self }
     pub fn is_allow_negative_numbers_set(&self) -> bool { self.negative }

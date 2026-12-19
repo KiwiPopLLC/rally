@@ -194,6 +194,6 @@ pub mod parser;
 mod input;
 
 pub use builder::{ArgGroup, Arg, ArgAction, ValueParser, Text};
-pub use parser::{ArgMatches, Matches, Value, ValueSource, Values, Occurrences, RemovedValues};
+pub use parser::{ArgMatches, Matches, Value, ValueSource, Values, Occurrences, RawValues, RawOccurrences, RawError, RemovedValues};
 pub mod derive;
 pub use derive::{Args, FromArg, Parser, Subcommand, ValueEnum};

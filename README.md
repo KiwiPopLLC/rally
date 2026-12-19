@@ -429,3 +429,18 @@ unsigned exponents such as `-2e6` without admitting arbitrary options.
 Like clap_lex this excludes `-.5`, `-1e` and `-1e-3`. The configured
 value parser still validates each token. Use text to preserve the sign.
 Rally continues to report byte offsets instead of clap's token indices.
+
+### Original value spellings
+
+`get_raw` returns a double-ended iterator over values before typed
+conversion. For example, the parsed number 1 can retain the spelling
+`01`. `get_raw_occurrences` groups these values by occurrence, keeping
+delimiter-split values together. Absent IDs return Missing. Raw values
+are borrowed Text. Iteration returns RawError::End at exhaustion.
+A numeric spelling over 48 bytes still parses if it fits the numeric
+range, but the raw iterator reports RawError::TooLong with its byte offset.
+
+`Arg::ignore_case(true)` uses ASCII case folding for one_of choices
+and conditional requirements. It preserves the spelling supplied by
+the caller. Conditional defaults continue to match the original bytes
+exactly. See [the parser tests](tests/conditions.rt).
