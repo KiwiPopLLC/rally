@@ -1,3 +1,4 @@
+mod basic_help;
 mod output;
 mod headings;
 mod aliases;
@@ -88,6 +89,7 @@ fn renamed() -> u8 {
 }
 
 fn main() -> u8 {
+    let basic = basic_help::run(); if basic != 0 { return basic; }
     let result = output::run(); if result != 0 { return result; }
     let aliases_rc = aliases::run(); if aliases_rc != 0 { return aliases_rc; }
     let d = defaults::run(); if d != 0 { return d; }

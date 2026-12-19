@@ -29,7 +29,7 @@ fn definitions() -> u8 {
     }
     let mut output = [0u8; 64];
     let n = match cmd.render_usage(&mut output) { Ok(n) => n, _ => return 21 };
-    if !crate::equals(&output, n, b"Usage: t <a> <b>\n") { return 22; }
+    if !crate::equals(&output, n, b"Usage: t <a> <b>") { return 22; }
     let cmd = Command::new(b"t").args([b, Arg::new(b"a")]);
     let m = match cmd.try_get_matches_from(b"t one two") { Ok(m) => m, _ => return 23 };
     if !text(&m, b"a", b"one") || !text(&m, b"b", b"two") { return 24; }

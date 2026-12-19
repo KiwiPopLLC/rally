@@ -15,7 +15,7 @@ pub fn run() -> u8 {
     let cmd = app(group);
     let mut usage = [0u8; 64];
     let n = match cmd.render_usage(&mut usage) { Ok(n) => n, _ => return 218 };
-    if !crate::equals(&usage, n, b"Usage: tool [--quiet] <--file <file>|--stdin>\n") { return 219; }
+    if !crate::equals(&usage, n, b"Usage: tool [OPTIONS] <--file <file>|--stdin>") { return 219; }
     match cmd.try_get_matches_from(b"tool") {
         Err(Error { kind: ErrorKind::MissingRequiredArgument, argument, .. }) =>
             if !argument.is(b"source") { return 200; },

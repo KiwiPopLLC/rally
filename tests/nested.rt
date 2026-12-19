@@ -73,8 +73,8 @@ fn failures(app: &Command) -> u8 {
     }
     let mut help = [0u8; 256];
     let n = match app.render_subcommand_help(b"dogs history show", &mut help) { Ok(n) => n, _ => return 206 };
-    let want = b"Usage: tool dogs history show <id>\n  <id>\n  -h, --help  Print help\n";
-    if n != 67 { return 207; }
+    let want = b"Usage: tool dogs history show <id>\n\nArguments:\n  <id>  \n\nOptions:\n  -h, --help  Print help\n";
+    if n != 91 { return 207; }
     let mut i = 0usize;
     while i < n { if help[i] != want[i] { return 208; } i += 1; }
     let mut tiny = [7u8; 3];

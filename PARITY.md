@@ -34,6 +34,17 @@ different dimensions for each stream, zero dimensions, `COLUMNS` parsing,
 caps and fixed overrides. See [process tests](tests/process.rt) and
 [writer failures](tests/output.rt).
 
+## Default help
+
+Compared 10,496 outputs with Clap 4.6.10 using plain commands without
+a width setting or template. The 4,096 basic comparisons cover hidden
+flags, required positionals, subcommands, long descriptions and versions.
+Another 5,120 check annotations, visibility and quoting. The final
+1,280 include fixed and ranged arities, append actions and arguments
+after `--`. Short and long help, usage and enabled help flags matched
+byte for byte. See [default rendering](tests/basic_help.rt) and
+[Clap's help renderer](https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/clap_builder/src/output/help_template.rs).
+
 ## Remaining differences
 
 * Each command has room for eight arguments and 24 values. Check
@@ -42,8 +53,10 @@ caps and fixed overrides. See [process tests](tests/process.rt) and
 * Match access uses Rally values and explicit missing-value results.
   The derive macros cover selected field and command attributes. Arbitrary
   Rust parser closures and custom value types require Rattle adapters.
-* Basic help uses a compact layout. Heading, display or width settings
-  select grouped help. Automatic wrapping requires `max_term_width`.
+* Environment annotations match Clap with `hide_env_values(true)`.
+  Rally never prints the resolved environment value. Possible values
+  are bounded names without per-choice descriptions or aliases.
+  Automatic wrapping requires `max_term_width`.
   The writer methods have an 8,192-byte rendering limit.
   Unicode width, color, usage inference and
   diagnostic suggestions can differ. Test the rendered output when it

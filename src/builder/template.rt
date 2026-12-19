@@ -5,6 +5,7 @@ use crate::{Line, error::{Error, ErrorKind}, parser::Missing};
 #[derive(Copy, Drop)]
 pub(super) struct Help {
     pub(super) next_line: bool,
+    compact: bool,
     term: usize, max_term: usize, fixed: bool, capped: bool,
     author: Text, display_name: Text,
     pub(super) current_heading: Text,
@@ -25,7 +26,7 @@ impl Help {
             display: 999, explicit_order: false, ordered: false, next: 0, automatic: true,
             current_heading: Text::empty(), commands_heading: Text::empty(), command_name: Text::empty(),
             term: 0, max_term: 0, fixed: false, capped: false,
-            next_line: false, author: Text::empty(), display_name: Text::empty(),
+            compact: false, next_line: false, author: Text::empty(), display_name: Text::empty(),
             before: Text::empty(), before_long: Text::empty(), after: Text::empty(), after_long: Text::empty(),
             template: [0u8; 512], len: 0, enabled: false, literal: false,
         }
@@ -82,24 +83,54 @@ fn expanded<const N: usize>(line: &mut Line<N>, value: &Text) {
     }
 }
 
+fn separate<const N: usize>(line: &mut Line<N>, long: bool, indent: bool) {
+    if long && indent { line.text(b"\n          "); } else if long { line.byte(10); } else { line.byte(32); }
+}
+
 impl Arg {
+    fn annotations(&self) -> bool {
+        (self.env.len > 0 && !self.hide_environment) ||
+        (!self.default.is_empty() && !self.hide_default) ||
+        self.visible_count() > 0 ||
+        (!self.hide_choices && !self.get_possible_values().is_empty())
+    }
+
     pub(super) fn template_description<const N: usize>(&self, line: &mut Line<N>, long: bool, message: &Text, indent: bool) {
         expanded(line, message);
-        let default = !self.default.is_empty() && !self.hide_default;
-        let count = self.visible_count();
-        if !default && count == 0 { return; }
+        if !self.annotations() { return; }
         if message.len > 0 {
             if long && indent { line.text(b"\n          \n          "); } else if long { line.text(b"\n\n"); } else { line.byte(32); }
         }
-        if default {
+        let mut prior = false;
+        if self.env.len > 0 && !self.hide_environment {
+            // Parsing and rendering are independent. Do not disclose process values.
+            line.text(b"[env: ");
+            self.env.write(line);
+            line.byte(b']');
+            prior = true;
+        }
+        if !self.default.is_empty() && !self.hide_default {
+            if prior { separate(line, long, indent); }
             line.text(b"[default: ");
             self.default.write(line);
             line.byte(b']');
-            if count != 0 {
-                if long && indent { line.text(b"\n          "); } else if long { line.byte(10); } else { line.byte(32); }
-            }
+            prior = true;
         }
-        if count != 0 { self.write_aliases(line); }
+        if self.visible_count() > 0 {
+            if prior { separate(line, long, indent); }
+            self.write_aliases(line);
+            prior = true;
+        }
+        let mut choices = self.get_possible_values();
+        if !self.hide_choices && !choices.is_empty() {
+            if prior { separate(line, long, indent); }
+            line.text(b"[possible values: ");
+            while let Ok(choice) = choices.next() {
+                super::write_default(line, &choice);
+                if !choices.is_empty() { line.text(b", "); }
+            }
+            line.byte(b']');
+        }
     }
 
     pub fn display_order(mut self, order: usize) -> Self {
@@ -254,7 +285,15 @@ impl Command {
         if cap < columns { cap } else { columns }
     }
 
+    /// Retain the original short layout for commands without templates,
+    /// custom headings, display ordering or explicit width settings.
+    pub fn compact_help(mut self, enabled: bool) -> Self {
+        self.root.help.compact = enabled;
+        self
+    }
+
     pub(super) fn grouped_help(&self, id: usize) -> bool {
+        if !self.root.help.compact && !self.node(id).help.compact { return true; }
         let spec = self.node(id);
         let (fixed, cap) = self.widths(id);
         if fixed != 0 || cap != 0 || spec.help.ordered || spec.help.commands_heading.len > 0 || spec.help.command_name.len > 0 { return true; }
@@ -273,7 +312,8 @@ impl Command {
         if !h.custom() {
             h.set(b"{before-help}{about-with-newline}\n{usage-heading} {usage}\n\n{all-args}{after-help}", false);
         }
-        let mut line = Line { buf: [0u8; N], len: 0, full: false };
+        let mut line = Line::<N>::new();
+        line.trim_end = true;
         let mut i = 0usize;
         while i < h.len {
             let start = i;
@@ -338,7 +378,15 @@ impl Command {
             self.path_name(self.node(id).parent, line, sep);
             line.byte(sep);
         }
-        self.node(id).name.write(line);
+        let item = self.node(id);
+        let flags = &item.flags;
+        if id != 0 && sep == b' ' && !flags.positional() {
+            line.byte(b'{');
+            item.name.write(line);
+            if flags.long.len > 0 { line.text(b"|--"); flags.long.write(line); }
+            if flags.short != 0 { line.text(b"|-"); line.byte(flags.short); }
+            line.byte(b'}');
+        } else { item.name.write(line); }
     }
 
     pub(super) fn synopsis<const N: usize>(&self, id: usize, line: &mut Line<N>) {
@@ -367,12 +415,12 @@ impl Command {
                 let a = &spec.args[order[i]];
                 if a.required || (!a.hidden && !spec.required_group_member(&a.id)) {
                     line.byte(32);
-                    if !a.required { line.byte(b'['); }
-                    if a.last { line.text(b"-- "); }
-                    if a.required { line.byte(b'<'); }
-                    a.value_name.write(line);
-                    if a.required { line.byte(b'>'); } else { line.byte(b']'); }
-                    if a.max_words > 1 || a.appends() { line.text(b"..."); }
+                    if a.last {
+                        if !a.required { line.byte(b'['); }
+                        line.text(b"-- ");
+                        a.write_label(line, false);
+                        if !a.required { line.byte(b']'); }
+                    } else { label_arg(a, line); }
                 }
                 i += 1;
             }
@@ -463,7 +511,7 @@ impl Command {
         else {
             let a = &self.node(id).args[index];
             let text = a.description_text(long);
-            if text.len > 0 && (a.visible_count() > 0 || (!a.default.is_empty() && !a.hide_default)) {
+            if text.len > 0 && a.annotations() {
                 separator = 1;
             }
             a.template_description(line, long, text, terminal == 0);
@@ -478,7 +526,7 @@ impl Command {
         if terminal < taken || terminal >= (taken * 5 + 1) / 2 { return false; }
         let mut i = 0usize;
         while i < used {
-            let mut text = Line { buf: [0u8; 2048], len: 0, full: false };
+            let mut text = Line::<2048>::new();
             if self.description(id, rows[i], commands, false, terminal, &mut text) > terminal - taken { return true; }
             i += 1;
         }
@@ -497,7 +545,7 @@ impl Command {
         let n = line.len - start;
         if next_line { line.byte(10); pad(line, 10); }
         else if n < width + 2 { pad(line, width + 2 - n); }
-        let mut text = Line { buf: [0u8; 2048], len: 0, full: false };
+        let mut text = Line::<2048>::new();
         self.description(id, index, commands, long, terminal, &mut text);
         if text.full { line.full = true; return; }
         wrapped(line, &text.buf, text.len, terminal, if next_line { 10 } else { width + 4 });
@@ -569,7 +617,7 @@ impl Command {
                 let include = if custom { a.heading.same(&heading) }
                     else { a.positional() == pos && (!all || a.heading.len == 0) };
                 if include && !a.hidden_for(long) {
-                    let mut label = Line { buf: [0u8; 2048], len: 0, full: false };
+                    let mut label = Line::<2048>::new();
                     label_arg(a, &mut label);
                     if a.next_line { next_line = true; }
                     if label.len > width { width = label.len; }
@@ -608,7 +656,7 @@ impl Command {
 }
 
 fn paragraph<const N: usize>(line: &mut Line<N>, text: &Text, terminal: usize) {
-    let mut raw = Line { buf: [0u8; 48], len: 0, full: false };
+    let mut raw = Line::<48>::new();
     expanded(&mut raw, text);
     wrapped(line, &raw.buf, raw.len, terminal, 0);
 }
@@ -662,10 +710,15 @@ fn wrapped<const N: usize, const M: usize>(out: &mut Line<N>, bytes: &[u8; M],
 
 fn label_arg<const N: usize>(a: &Arg, line: &mut Line<N>) {
     if a.positional() && !a.required {
-        line.byte(b'[');
-        a.value_name.write(line);
-        line.byte(b']');
-        if a.max_words > 1 || a.appends() { line.text(b"..."); }
+        let mut i = 0usize;
+        while i < a.min_words {
+            if i > 0 { line.byte(32); }
+            line.byte(b'[');
+            a.value_name.write(line);
+            line.byte(b']');
+            i += 1;
+        }
+        if a.max_words > a.min_words || a.appends() { line.text(b"..."); }
         return;
     }
     if !a.positional() && a.short == 0 { line.text(b"    "); }

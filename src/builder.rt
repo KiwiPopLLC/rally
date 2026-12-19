@@ -159,6 +159,34 @@ pub enum ValueParser {
     OneOf(Text),
 }
 
+/// Canonical names in parser order. Hiding a list only affects help.
+#[derive(Copy, Drop)]
+pub struct PossibleValues { values: Text, cursor: usize }
+
+impl PossibleValues {
+    pub fn is_empty(&self) -> bool { self.cursor >= self.values.len }
+    pub fn len(&self) -> usize {
+        let mut rest = *self;
+        let mut n = 0usize;
+        while let Ok(_) = rest.next() { n += 1; }
+        n
+    }
+    pub fn get(&self, index: usize) -> Result<Text, crate::parser::Missing> {
+        let mut rest = *self;
+        let mut i = 0usize;
+        while i < index && !rest.is_empty() { rest.next(); i += 1; }
+        rest.next()
+    }
+    pub fn next(&mut self) -> Result<Text, crate::parser::Missing> {
+        if self.is_empty() { return Err(crate::parser::Missing {}); }
+        let start = self.cursor;
+        while self.cursor < self.values.len && self.values.bytes[self.cursor] != b',' { self.cursor += 1; }
+        let value = Text::read(&self.values.bytes, start, self.cursor);
+        if self.cursor < self.values.len { self.cursor += 1; }
+        Ok(value)
+    }
+}
+
 impl ValueParser {
     pub fn range(min: u32, max: u32) -> ValueParser { ValueParser::U32 { min, max } }
     pub fn one_of<const N: usize>(choices: &[u8; N]) -> ValueParser {
@@ -317,6 +345,8 @@ pub struct Arg {
     pub(crate) max_words: usize,
     hidden: bool,
     hide_default: bool,
+    hide_choices: bool,
+    hide_environment: bool,
     pub(crate) last: bool,
     pub(crate) trailing: bool,
     pub(crate) allow_hyphens: bool,
@@ -349,7 +379,7 @@ impl Arg {
             conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
             condition_count: 0,
             dependency: [Text::empty(); 4], env: Text::empty(), default: DefaultValues::empty(), missing: DefaultValues::empty(),
-            min_words: 1, max_words: 1, delimiter: 0, hidden: false, hide_default: false, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), long_help: Text::empty(), heading: Text::empty(), heading_set: false, display: 999, explicit_order: false,
+            min_words: 1, max_words: 1, delimiter: 0, hidden: false, hide_default: false, hide_choices: false, hide_environment: false, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), long_help: Text::empty(), heading: Text::empty(), heading_set: false, display: 999, explicit_order: false,
             next_line: false, hide_short: false, hide_long: false, valid: true,
         }
     }
@@ -493,6 +523,21 @@ impl Arg {
     pub fn is_require_equals_set(&self) -> bool { self.equals }
     pub fn hide(mut self, yes: bool) -> Arg { self.hidden = yes; self }
     pub fn is_hide_set(&self) -> bool { self.hidden }
+    pub fn hide_possible_values(mut self, yes: bool) -> Arg { self.hide_choices = yes; self }
+    pub fn is_hide_possible_values_set(&self) -> bool { self.hide_choices }
+    pub fn hide_env(mut self, yes: bool) -> Arg { self.hide_environment = yes; self }
+    pub fn is_hide_env_set(&self) -> bool { self.hide_environment }
+
+    pub fn get_possible_values(&self) -> PossibleValues {
+        let values = if !self.action.takes_values() { Text::empty() } else {
+            match self.parser {
+                ValueParser::OneOf(choices) => choices,
+                ValueParser::Bool => Text::from(b"true,false"),
+                _ => Text::empty(),
+            }
+        };
+        PossibleValues { values, cursor: 0 }
+    }
     pub fn hide_default_value(mut self, yes: bool) -> Arg { self.hide_default = yes; self }
     pub fn is_hide_default_value_set(&self) -> bool { self.hide_default }
     pub fn last(mut self, yes: bool) -> Arg { self.last = yes; self }
@@ -1695,7 +1740,7 @@ impl Command {
             if self.children[child].parent == id && !self.children[child].hidden { visible = true; }
             child += 1;
         }
-        let mut line = Line { buf: [0u8; N], len: 0, full: false };
+        let mut line = Line::<N>::new();
         if full && (spec.help.custom() || self.grouped_help(id)) { return self.custom_help(id, long, out); }
         if !full && !topic && !version && self.grouped_help(id) {
             line.text(b"Usage: ");

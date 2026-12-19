@@ -121,9 +121,22 @@ For direct output, use `render_help`, `render_long_help`,
 `render_version` or `render_long_version`. The
 [display tests](tests/display.rt) check mode selection and version bytes
 against [Clap](https://github.com/clap-rs/clap/blob/master/clap_builder/src/parser/parser.rs).
-Basic help uses Rally's compact layout with explicit optional arguments.
-[Grouped help and templates](#custom-help-templates) support aligned
-columns and custom ordering. Definition strings hold 48 bytes.
+Builder help groups commands, positional arguments and options by
+default. Optional flags share an `[OPTIONS]` marker. Fixed arities repeat
+the placeholder. For example, a pair of optional paths appears as
+`[FILE] [FILE]`. `render_usage` omits the final newline and help ends in
+one newline. For scripts that depend on the earlier basic layout, set
+`compact_help(true)` on the root. The original port-number parser's
+`Command::help` is unchanged.
+
+`ValueParser::one_of(b"fast,very slow,safe")` shows the three choices in
+help. `Arg::get_possible_values()` returns their names in declaration
+order through `len`, `get` and `next`. The boolean parser advertises
+`true` and `false` and also accepts `1` and `0`. Environment annotations
+show names only. Use `hide_env(true)`, `hide_default_value(true)` and
+`hide_possible_values(true)` to suppress individual annotations.
+These settings preserve parsing and validation.
+See [basic help tests](tests/basic_help.rt).
 
 ## Nested commands
 
@@ -708,9 +721,8 @@ without retaining matches or writing inferred indices back to the builder.
 ### Custom help templates
 
 Use a template to select the order and headings of the help sections.
-When a command uses custom headings, a subcommand placeholder or
-display ordering or a width setting, Rally uses the grouped layout automatically. Commands
-without these settings or a template keep the compact layout.
+Custom headings, subcommand placeholders, display ordering and width
+settings take precedence over the optional compact layout.
 
 ```rattle
 let app = Command::new(b"jobs")
@@ -763,8 +775,8 @@ or visibility differences exist.
 
 Templates and overrides hold 512 bytes per command. Individual metadata
 fields hold 48 bytes each. Rendering uses the caller's buffer size as a
-limit on intermediate text, including whitespace before trimming. On
-failure it leaves the buffer untouched. Empty metadata counts as absent.
+limit on intermediate text. Trailing whitespace removed by the renderer
+can extend beyond this limit. Failure leaves the buffer untouched. Empty metadata counts as absent.
 Styled output and full usage inference remain limited. See the
 [template tests](tests/template.rt).
 

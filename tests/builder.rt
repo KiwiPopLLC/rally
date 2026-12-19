@@ -151,7 +151,7 @@ fn definitions(spec: &Command) -> u8 {
     if let Err(_) = spec.render_help(&mut help) { return 86; }
     let simple = Command::new(b"add").arg(Arg::new(b"name").required(true));
     let size = match simple.render_usage(&mut output) { Ok(n) => n, _ => return 87 };
-    if !crate::equals(&output, size, b"Usage: add <name>\n") { return 88; }
+    if !crate::equals(&output, size, b"Usage: add <name>") { return 88; }
     let duplicate = Command::new(b"dupe")
         .arg(Arg::new(b"a").long(b"test")).arg(Arg::new(b"b").long(b"test"));
     if let Ok(()) = duplicate.validate() { return 89; }
