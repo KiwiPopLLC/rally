@@ -1,3 +1,4 @@
+mod settings;
 mod conditions;
 mod arity;
 mod globals;
@@ -78,6 +79,8 @@ fn renamed() -> u8 {
 }
 
 fn main() -> u8 {
+    let settings_rc = settings::run();
+    if settings_rc != 0 { return settings_rc; }
     let cond = conditions::run();
     if cond != 0 { return cond; }
     let arity_rc = arity::run();

@@ -1,0 +1,49 @@
+use rally::{Arg, ArgAction, ArgGroup};
+use rally::builder::Command;
+use rally::error::{Error, ErrorKind};
+
+pub fn run() -> u8 {
+    let one = Arg::new(b"one").long(b"one").action(ArgAction::SetTrue).exclusive(true);
+    if !one.is_exclusive_set() { return 201; }
+    let cmd = Command::new(b"t").arg_required_else_help(true).subcommand_negates_reqs(true)
+        .arg(Arg::new(b"color").long(b"color").default_value(b"auto"))
+        .arg(one)
+        .arg(Arg::new(b"file").short(b'f').requires_arg(b"b"))
+        .arg(Arg::new(b"b").short(b'b').action(ArgAction::SetTrue))
+        .group(ArgGroup::new(b"g").arg(b"file").required(true))
+        .subcommand(Command::new(b"run").arg_required_else_help(true).arg(Arg::new(b"arg")));
+    if !cmd.is_arg_required_else_help_set() || !cmd.is_subcommand_negates_reqs_set() { return 202; }
+    match cmd.try_get_matches_from(b"t") {
+        Err(Error { kind: ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand, .. }) => {}, _ => return 203,
+    }
+    match cmd.try_get_matches_from(b"t --help") {
+        Err(Error { kind: ErrorKind::DisplayHelp, .. }) => {}, _ => return 204,
+    }
+    match cmd.try_get_matches_from(b"t --one") {
+        Err(Error { kind: ErrorKind::MissingRequiredArgument, .. }) => {}, _ => return 205,
+    }
+    match cmd.try_get_matches_from(b"t --one -b") {
+        Err(Error { kind: ErrorKind::ArgumentConflict, .. }) => {}, _ => return 206,
+    }
+    match cmd.try_get_matches_from(b"t --color a") {
+        Err(Error { kind: ErrorKind::MissingRequiredArgument, .. }) => {}, _ => return 207,
+    }
+    match cmd.try_get_matches_from(b"t -f x") {
+        Err(Error { kind: ErrorKind::MissingRequiredArgument, .. }) => {}, _ => return 208,
+    }
+    match cmd.try_get_matches_from(b"t run") {
+        Err(Error { kind: ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand, command, .. }) =>
+            if !command.is(b"run") { return 209; }, _ => return 210,
+    }
+    if let Err(_) = cmd.try_get_matches_from(b"t run a") { return 211; }
+    if let Err(_) = cmd.try_get_matches_from(b"t -f x run x") { return 212; }
+    match cmd.try_get_matches_from(b"t --one -b run x") {
+        Err(Error { kind: ErrorKind::ArgumentConflict, .. }) => {}, _ => return 213,
+    }
+    let app = Command::new(b"t").arg(one).arg(Arg::new(b"input").required(true));
+    if let Err(_) = app.try_get_matches_from(b"t --one") { return 214; }
+    let env = Command::new(b"t").arg_required_else_help(true)
+        .arg(Arg::new(b"mode").long(b"mode").env(b"MODE"));
+    if let Err(_) = env.try_get_matches_from_with_env(b"t", b"MODE=plain") { return 215; }
+    0
+}

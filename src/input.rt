@@ -183,10 +183,7 @@ impl<'a, const N: usize> Input<'a, N> {
             if native {
                 if let Err(e) = hits.apply_process_env(spec) { return Err(e); }
             } else if let Err(e) = hits.apply_env(spec, env, env_len) { return Err(e); }
-            if let Err(e) = hits.finish(spec, self.len) { return Err(e); }
-            if level == result.depth && spec.required {
-                return Err(spec.error(ErrorKind::MissingSubcommand, self.len, Text::empty()));
-            }
+            if let Err(e) = hits.finish(spec, self.len, level < result.depth) { return Err(e); }
             level += 1;
         }
         Ok(result)

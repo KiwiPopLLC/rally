@@ -460,7 +460,33 @@ impl Matches {
         arg.required || (unless && !exempt)
     }
 
-    pub(crate) fn finish(&mut self, spec: &Spec, end: usize) -> Result<(), Error> {
+    pub(crate) fn finish(&mut self, spec: &Spec, end: usize, child: bool) -> Result<(), Error> {
+        // Count explicit IDs before synthesizing flag and value defaults.
+        let mut count = 0usize;
+        let mut exclusive = spec.len;
+        let mut k = 0usize;
+        while k < spec.len {
+            let arg = &spec.args[k];
+            if self.explicit(&arg.id) {
+                count += 1;
+                if arg.exclusive { exclusive = k; }
+            }
+            k += 1;
+        }
+        if !child && count == 0 && spec.help_if_empty {
+            return Err(spec.error(ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand, end, Text::empty()));
+        }
+        if !child && spec.required {
+            return Err(spec.error(ErrorKind::MissingSubcommand, end, Text::empty()));
+        }
+        if exclusive < spec.len && count > 1 {
+            let id = spec.args[exclusive].id;
+            if let Ok(i) = self.find(&id) {
+                return Err(spec.error(ErrorKind::ArgumentConflict, self.hits[i].offset, id));
+            }
+        }
+        let check_groups = !child || !spec.negate_requirements;
+        let check_args = check_groups && exclusive == spec.len;
         let mut i = 0usize;
         while i < spec.len {
             let arg = &spec.args[i];
@@ -469,11 +495,11 @@ impl Matches {
                 if arg.conflict.len != 0 && self.explicit(&arg.conflict) {
                     return Err(spec.error(ErrorKind::ArgumentConflict, offset, arg.id));
                 }
-                if arg.dependency.len != 0 && !self.explicit(&arg.dependency) {
+                if check_args && arg.dependency.len != 0 && !self.explicit(&arg.dependency) {
                     return Err(spec.error(ErrorKind::MissingRequiredArgument, offset, arg.dependency));
                 }
                 let mut j = 0usize;
-                while j < arg.condition_count {
+                while check_args && j < arg.condition_count {
                     let c = &arg.conditions[j];
                     if let Trigger::RequiresIf = c.trigger {
                         if self.matches_raw(&arg.id, &c.value) && !self.explicit(&c.id) {
@@ -482,7 +508,7 @@ impl Matches {
                     }
                     j += 1;
                 }
-            } else if self.needed(arg) && !self.waived(spec, arg) {
+            } else if check_args && self.needed(arg) && !self.waived(spec, arg) {
                 return Err(spec.error(ErrorKind::MissingRequiredArgument, end, arg.id));
             } else if arg.has_default {
                 let word = Word { start: 0, end: arg.default.len };
@@ -523,13 +549,13 @@ impl Matches {
                 j += 1;
             }
             if before == self.len {
-                if g.required { return Err(spec.error(ErrorKind::MissingRequiredArgument, end, g.id)); }
+                if check_groups && g.required { return Err(spec.error(ErrorKind::MissingRequiredArgument, end, g.id)); }
             } else {
                 let offset = self.hits[before].offset;
                 if g.conflict.len != 0 && self.explicit(&g.conflict) {
                     return Err(spec.error(ErrorKind::ArgumentConflict, offset, g.id));
                 }
-                if g.dependency.len != 0 && !self.explicit(&g.dependency) {
+                if check_args && g.dependency.len != 0 && !self.explicit(&g.dependency) {
                     return Err(spec.error(ErrorKind::MissingRequiredArgument, offset, g.dependency));
                 }
             }

@@ -4,6 +4,7 @@ use crate::builder::Text;
 
 #[derive(Copy, Drop)]
 pub enum ErrorKind {
+    DisplayHelpOnMissingArgumentOrSubcommand,
     InvalidDefinition, InvalidLength, UnknownCommand, UnknownArgument,
     InvalidSubcommand, MissingSubcommand, MissingRequiredArgument,
     NoEquals, MissingValue, InvalidValue, ValueValidation, ArgumentConflict,

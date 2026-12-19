@@ -386,3 +386,17 @@ canonical names at every depth.
 aliases in the command and its descendants. An exact name or alias
 takes priority. Prefixes do not affect `find_subcommand`. See the
 [nested examples](tests/nested.rt).
+
+### Help and required arguments
+
+`Command::arg_required_else_help(true)` reports
+`DisplayHelpOnMissingArgumentOrSubcommand` when no explicit argument or
+subcommand was provided. Environment values count, defaults do not.
+The caller chooses how to render help. Explicit `--help` still returns
+`DisplayHelp`. These settings apply separately on each command.
+
+`Command::subcommand_negates_reqs(true)` waives the parent command's
+required arguments, dependencies and required groups when a subcommand
+is selected. Conflicts still apply. `Arg::exclusive(true)` rejects other
+explicit argument IDs and waives ordinary required arguments. Required
+groups are checked independently. See [the settings tests](tests/settings.rt).

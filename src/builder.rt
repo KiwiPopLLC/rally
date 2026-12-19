@@ -165,6 +165,7 @@ pub struct Arg {
     short_count: usize,
     pub(crate) action: ArgAction,
     pub(crate) parser: ValueParser,
+    pub(crate) exclusive: bool,
     pub(crate) shared: bool,
     pub(crate) inherited: bool,
     pub(crate) required: bool,
@@ -195,7 +196,7 @@ impl Arg {
             aliases: [Text::empty(); 4], alias_count: 0, visible: [false; 4],
             short_aliases: [0u8; 4], short_count: 0,
             overrides: [Text::empty(); 4], override_count: 0,
-            shared: false, inherited: false, parser: ValueParser::String, required: false, conflict: Text::empty(),
+            exclusive: false, shared: false, inherited: false, parser: ValueParser::String, required: false, conflict: Text::empty(),
             conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
             condition_count: 0,
             dependency: Text::empty(), env: Text::empty(), default: Text::empty(), has_default: false,
@@ -392,6 +393,9 @@ impl Arg {
 
     pub(crate) fn positional(&self) -> bool { self.short == 0 && self.long.len == 0 }
 
+    pub fn exclusive(mut self, yes: bool) -> Arg { self.exclusive = yes; self }
+    pub fn is_exclusive_set(&self) -> bool { self.exclusive }
+
     pub fn global(mut self, yes: bool) -> Arg { self.shared = yes; self }
     pub fn is_global_set(&self) -> bool { self.shared }
 
@@ -547,6 +551,8 @@ pub(crate) struct Spec {
     visible: [bool; 4],
     alias_count: usize,
     infer: bool,
+    pub(crate) help_if_empty: bool,
+    pub(crate) negate_requirements: bool,
     pub(crate) override_self: bool,
     pub(crate) groups: [ArgGroup; 4],
     pub(crate) group_count: usize,
@@ -565,6 +571,7 @@ impl Spec {
     fn new(name: Text) -> Spec {
         Spec {
             aliases: [Text::empty(); 4], visible: [false; 4], alias_count: 0, infer: false,
+            help_if_empty: false, negate_requirements: false,
             override_self: false, parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
             groups: [ArgGroup::new(b""); 4], group_count: 0,
             args: [Arg::new(b""); 8], len: 0, valid: true,
@@ -820,6 +827,18 @@ impl Command {
     }
 
     pub fn is_args_override_self(&self) -> bool { self.root.override_self }
+
+    pub fn arg_required_else_help(mut self, yes: bool) -> Command {
+        self.root.help_if_empty = yes;
+        self
+    }
+    pub fn is_arg_required_else_help_set(&self) -> bool { self.root.help_if_empty }
+
+    pub fn subcommand_negates_reqs(mut self, yes: bool) -> Command {
+        self.root.negate_requirements = yes;
+        self
+    }
+    pub fn is_subcommand_negates_reqs_set(&self) -> bool { self.root.negate_requirements }
 
     pub fn subcommand_required(mut self, yes: bool) -> Command { self.root.required = yes; self }
 
