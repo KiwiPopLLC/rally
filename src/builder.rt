@@ -218,6 +218,8 @@ pub struct Arg {
     pub(crate) delimiter: u8,
     pub(crate) min_words: usize,
     pub(crate) max_words: usize,
+    hidden: bool,
+    hide_default: bool,
     pub(crate) last: bool,
     pub(crate) trailing: bool,
     pub(crate) allow_hyphens: bool,
@@ -242,7 +244,7 @@ impl Arg {
             conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
             condition_count: 0,
             dependency: Text::empty(), env: Text::empty(), default: Text::empty(), has_default: false,
-            min_words: 1, max_words: 1, delimiter: 0, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), valid: true,
+            min_words: 1, max_words: 1, delimiter: 0, hidden: false, hide_default: false, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), valid: true,
         }
     }
 
@@ -363,6 +365,10 @@ impl Arg {
 
     pub fn require_equals(mut self, yes: bool) -> Arg { self.equals = yes; self }
     pub fn is_require_equals_set(&self) -> bool { self.equals }
+    pub fn hide(mut self, yes: bool) -> Arg { self.hidden = yes; self }
+    pub fn is_hide_set(&self) -> bool { self.hidden }
+    pub fn hide_default_value(mut self, yes: bool) -> Arg { self.hide_default = yes; self }
+    pub fn is_hide_default_value_set(&self) -> bool { self.hide_default }
     pub fn last(mut self, yes: bool) -> Arg { self.last = yes; self }
     pub fn trailing_var_arg(mut self, yes: bool) -> Arg { self.trailing = yes; self }
     pub fn is_last_set(&self) -> bool { self.last }
@@ -495,7 +501,6 @@ impl Arg {
         if self.max_words > 1 && !self.action.takes_values() { return false; }
         if self.min_words > 1 && self.equals { return false; }
         if self.equals && (self.positional() || !self.action.takes_values()) { return false; }
-        if self.has_short(b'h') || self.has_long(&Text::from(b"help")) { return false; }
         if self.positional() && (self.alias_count > 0 || self.short_count > 0) { return false; }
         let mut i = 0usize;
         while i < self.alias_count {
@@ -565,7 +570,7 @@ impl Arg {
                 i += 1;
             }
             if shown { out.byte(b']'); }
-            if self.has_default {
+            if self.has_default && !self.hide_default {
                 out.text(b" [default ");
                 self.default.write(out);
                 out.byte(b']');
@@ -639,7 +644,10 @@ pub(crate) struct Spec {
     visible: [bool; 4],
     alias_count: usize,
     infer: bool,
-    pub(crate) infer_long: bool,
+    infer_long: bool,
+    hidden: bool,
+    no_help: bool,
+    no_version: bool,
     pub(crate) help_if_empty: bool,
     pub(crate) negate_requirements: bool,
     pub(crate) override_self: bool,
@@ -660,6 +668,7 @@ impl Spec {
     fn new(name: Text) -> Spec {
         Spec {
             aliases: [Text::empty(); 4], visible: [false; 4], alias_count: 0, infer: false, infer_long: false,
+            hidden: false, no_help: false, no_version: false,
             help_if_empty: false, negate_requirements: false,
             override_self: false, parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
             groups: [ArgGroup::new(b""); 4], group_count: 0,
@@ -691,28 +700,28 @@ impl Spec {
         false
     }
 
-    pub(crate) fn resolve_long(&self, name: &Text, infer: bool) -> LongMatch {
-        if name.is(b"help") { return LongMatch::Help; }
-        if self.version.len != 0 && name.is(b"version") { return LongMatch::Version; }
+    pub(crate) fn resolve_long(&self, name: &Text, flags: Switches) -> LongMatch {
+        if flags.help && name.is(b"help") { return LongMatch::Help; }
+        if flags.version && name.is(b"version") { return LongMatch::Version; }
         let mut candidate = LongMatch::Unknown;
         let mut count = 0usize;
         let mut i = 0usize;
         while i < self.len {
             let arg = &self.args[i];
             if arg.has_long(name) { return LongMatch::Argument(i); }
-            if infer && arg.long_prefix(name) {
+            if flags.infer && arg.long_prefix(name) {
                 candidate = LongMatch::Argument(i);
                 count += 1;
             }
             i += 1;
         }
-        if infer && name.valid && name.len != 0 {
+        if flags.infer && name.valid && name.len != 0 {
             let range = Word { start: 0, end: name.len };
-            if name.len <= 4 && name.matches(b"help", &range) {
+            if flags.help && name.len <= 4 && name.matches(b"help", &range) {
                 candidate = LongMatch::Help;
                 count += 1;
             }
-            if self.version.len != 0 && name.len <= 7 && name.matches(b"version", &range) {
+            if flags.version && name.len <= 7 && name.matches(b"version", &range) {
                 candidate = LongMatch::Version;
                 count += 1;
             }
@@ -750,7 +759,7 @@ impl Spec {
         false
     }
 
-    fn validate(&self) -> Result<(), Error> {
+    fn validate(&self, flags: Switches) -> Result<(), Error> {
         let mut alias = 0usize;
         while alias < self.alias_count {
             if self.name.same(&self.aliases[alias]) {
@@ -791,7 +800,8 @@ impl Spec {
             if arg.has_default {
                 if let Err(e) = crate::parser::validate_default(self, arg) { return Err(e); }
             }
-            if self.version.len != 0 && (arg.has_short(b'V') || arg.has_long(&Text::from(b"version"))) { return Err(invalid); }
+            if flags.help && (arg.has_short(b'h') || arg.has_long(&Text::from(b"help"))) { return Err(invalid); }
+            if flags.version && (arg.has_short(b'V') || arg.has_long(&Text::from(b"version"))) { return Err(invalid); }
             let mut target = 0usize;
             while target < arg.override_count {
                 if !self.contains(&arg.overrides[target]) { return Err(invalid); }
@@ -900,6 +910,27 @@ impl Command {
     pub fn version<const N: usize>(mut self, version: &[u8; N]) -> Command {
         self.root.version = Text::from(version);
         self
+    }
+
+    pub fn hide(mut self, yes: bool) -> Command { self.root.hidden = yes; self }
+    pub fn is_hide_set(&self) -> bool { self.root.hidden }
+    pub fn disable_help_flag(mut self, yes: bool) -> Command { self.root.no_help = yes; self }
+    pub fn is_disable_help_flag_set(&self) -> bool { self.root.no_help }
+    pub fn disable_version_flag(mut self, yes: bool) -> Command { self.root.no_version = yes; self }
+    pub fn is_disable_version_flag_set(&self) -> bool { self.root.no_version }
+
+    // Resolve inherited switches at use time so builder call order cannot
+    // change how a child validates, renders or parses its own arguments.
+    pub(crate) fn switches(&self, mut id: usize) -> Switches {
+        let mut flags = Switches { help: true, version: self.node(id).version.len != 0, infer: false };
+        loop {
+            let spec = self.node(id);
+            flags.help = flags.help && !spec.no_help;
+            flags.version = flags.version && !spec.no_version;
+            flags.infer = flags.infer || spec.infer_long;
+            if id == 0 { return flags; }
+            id = spec.parent;
+        }
     }
 
     pub fn infer_long_args(mut self, yes: bool) -> Command { self.root.infer_long = yes; self }
@@ -1019,7 +1050,7 @@ impl Command {
         let mut id = 0usize;
         while id <= self.len {
             let node = self.node(id);
-            if let Err(e) = node.validate() { return Err(e); }
+            if let Err(e) = node.validate(self.switches(id)) { return Err(e); }
             if node.required && !self.has_children(id) {
                 return Err(node.error(ErrorKind::InvalidDefinition, 0, node.name));
             }
@@ -1073,6 +1104,13 @@ impl Command {
     ) -> Result<usize, Error> {
         if let Err(e) = self.validate() { return Err(e); }
         let spec = self.node(id);
+        let flags = self.switches(id);
+        let mut visible = false;
+        let mut child = 0usize;
+        while child < self.len {
+            if self.children[child].parent == id && !self.children[child].hidden { visible = true; }
+            child += 1;
+        }
         let mut line = Line { buf: [0u8; N], len: 0, full: false };
         if version {
             spec.name.write(&mut line);
@@ -1098,7 +1136,7 @@ impl Command {
             let mut i = 0usize;
             while i < spec.len {
                 let arg = &spec.args[i];
-                if spec.required_group_member(&arg.id) && !arg.required {
+                if (arg.hidden || spec.required_group_member(&arg.id)) && !arg.required {
                     i += 1;
                     continue;
                 }
@@ -1133,25 +1171,26 @@ impl Command {
                 }
                 g += 1;
             }
-            if self.has_children(id) {
+            if visible {
                 if spec.required { line.text(b" <COMMAND>"); } else { line.text(b" [COMMAND]"); }
             }
             line.byte(b'\n');
             if full {
                 let mut j = 0usize;
                 while j < spec.len {
+                    if spec.args[j].hidden { j += 1; continue; }
                     line.text(b"  ");
                     spec.args[j].write(&mut line, true);
                     line.byte(b'\n');
                     j += 1;
                 }
-                line.text(b"  -h, --help  Print help\n");
-                if spec.version.len > 0 { line.text(b"  -V, --version  Print version\n"); }
-                if self.has_children(id) {
+                if flags.help { line.text(b"  -h, --help  Print help\n"); }
+                if flags.version { line.text(b"  -V, --version  Print version\n"); }
+                if visible {
                     line.text(b"Commands:\n");
                     let mut k = 0usize;
                     while k < self.len {
-                        if self.children[k].parent != id { k += 1; continue; }
+                        if self.children[k].parent != id || self.children[k].hidden { k += 1; continue; }
                         line.text(b"  ");
                         self.children[k].name.write(&mut line);
                         line.text(b"  ");
@@ -1279,3 +1318,11 @@ impl Command {
 
 #[derive(Drop)]
 pub(crate) enum LongMatch { Argument(usize), Help, Version, Unknown }
+
+
+#[derive(Copy, Drop)]
+pub(crate) struct Switches {
+    pub(crate) help: bool,
+    pub(crate) version: bool,
+    pub(crate) infer: bool,
+}

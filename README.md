@@ -458,3 +458,16 @@ on the command and its descendants. Exact names and aliases take priority.
 Several aliases on one argument count as one candidate. Built-in help
 and version participate when present. Ambiguous prefixes return
 `ErrorKind::UnknownArgument`. This is independent of subcommand inference.
+
+### Help visibility and built-in flags
+
+`Arg::hide(true)` and `Command::hide(true)` omit optional arguments and
+subcommands from help. Hidden items still parse. Required arguments
+remain in usage. `Arg::hide_default_value(true)` omits the displayed
+default without changing the matched value. These options control help
+only and do not protect sensitive input.
+
+`Command::disable_help_flag(true)` and `disable_version_flag(true)`
+free the built-in short and long names for custom arguments. These
+settings apply to child commands regardless of builder order. Calling
+`render_help` directly still works. See [nested tests](tests/nested.rt).

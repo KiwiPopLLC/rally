@@ -98,6 +98,7 @@ fn bounds() -> u8 {
 }
 
 pub fn run() -> u8 {
+    let rc = hidden(); if rc != 0 { return rc; }
     let rc = inferred_options(); if rc != 0 { return rc; }
     let code = aliases();
     if code != 0 { return code; }
@@ -181,4 +182,30 @@ fn inferred_options() -> u8 {
     match cmd.try_get_matches_from(b"t --he") {
         Err(e) => match e.kind { ErrorKind::DisplayHelp => 0, _ => 202 }, _ => 203,
     }
+}
+
+fn hidden() -> u8 {
+    let token = Arg::new(b"token").long(b"secret").hide(true);
+    let file = Arg::new(b"file").long(b"file").default_value(b"private").hide_default_value(true);
+    if !token.is_hide_set() || !file.is_hide_default_value_set() { return 210; }
+    let child = Command::new(b"child").hide(true);
+    if !child.is_hide_set() { return 211; }
+    let cmd = Command::new(b"app").version(b"1")
+        .arg(Arg::new(b"h").short(b'h').long(b"help").action(ArgAction::SetTrue))
+        .arg(Arg::new(b"v").short(b'V').long(b"version").action(ArgAction::SetTrue))
+        .arg(token).arg(file).subcommand(child).disable_help_flag(true).disable_version_flag(true);
+    if !cmd.is_disable_help_flag_set() || !cmd.is_disable_version_flag_set() { return 212; }
+    let mut out = [0u8; 512];
+    let n = match cmd.render_help(&mut out) { Ok(n) => n, _ => return 213 };
+    if contains(&out, n, b"secret") || contains(&out, n, b"private") || contains(&out, n, b"child") { return 214; }
+    if contains(&out, n, b"Print help") || contains(&out, n, b"Print version") || contains(&out, n, b"COMMAND") { return 215; }
+    let m = match cmd.try_get_matches_from(b"app -hV --secret x child") { Ok(m) => m, _ => return 216 };
+    if !m.get_flag(b"h") || !m.get_flag(b"v") || !m.contains_id(b"token") { return 217; }
+    match m.get_one(b"file") { Ok(Value::Text(t)) => if !t.is(b"private") { return 218; }, _ => return 219 }
+    match cmd.try_get_matches_from(b"app child --help") {
+        Err(e) => match e.kind { ErrorKind::UnknownArgument => {}, _ => return 220 }, _ => return 221,
+    }
+    let m = match cmd.try_get_matches_from(b"app --help --version") { Ok(m) => m, _ => return 222 };
+    if !m.get_flag(b"h") || !m.get_flag(b"v") { return 223; }
+    0
 }
