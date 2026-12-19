@@ -402,7 +402,68 @@ impl Arg {
 }
 
 #[derive(Copy, Drop)]
+pub struct ArgGroup {
+    pub(crate) id: Text,
+    pub(crate) members: [Text; 8],
+    pub(crate) len: usize,
+    pub(crate) required: bool,
+    pub(crate) multiple: bool,
+    pub(crate) dependency: Text,
+    pub(crate) conflict: Text,
+    valid: bool,
+}
+
+impl ArgGroup {
+    pub fn new<const N: usize>(id: &[u8; N]) -> ArgGroup {
+        ArgGroup {
+            id: Text::from(id), members: [Text::empty(); 8], len: 0,
+            required: false, multiple: false, valid: true,
+            dependency: Text::empty(), conflict: Text::empty(),
+        }
+    }
+
+    pub fn arg<const N: usize>(mut self, name: &[u8; N]) -> ArgGroup {
+        let member = Text::from(name);
+        if self.len == 8 || !member.label() || self.has(&member) {
+            self.valid = false;
+            return self;
+        }
+        self.members[self.len] = member;
+        self.len += 1;
+        self
+    }
+
+    pub fn required(mut self, yes: bool) -> ArgGroup { self.required = yes; self }
+    pub fn multiple(mut self, yes: bool) -> ArgGroup { self.multiple = yes; self }
+    pub fn is_multiple(&self) -> bool { self.multiple }
+    pub fn is_required_set(&self) -> bool { self.required }
+    pub fn get_id(&self) -> &Text { &self.id }
+
+    pub fn requires_arg<const N: usize>(mut self, name: &[u8; N]) -> ArgGroup {
+        self.dependency = Text::from(name);
+        if !self.dependency.label() { self.valid = false; }
+        self
+    }
+    pub fn conflicts_with<const N: usize>(mut self, name: &[u8; N]) -> ArgGroup {
+        self.conflict = Text::from(name);
+        if !self.conflict.label() { self.valid = false; }
+        self
+    }
+
+    pub(crate) fn has(&self, id: &Text) -> bool {
+        let mut i = 0usize;
+        while i < self.len {
+            if self.members[i].same(id) { return true; }
+            i += 1;
+        }
+        false
+    }
+}
+
+#[derive(Copy, Drop)]
 pub(crate) struct Spec {
+    pub(crate) groups: [ArgGroup; 4],
+    pub(crate) group_count: usize,
     // Zero is the top-level command. Node i+1 is children[i].
     pub(crate) parent: usize,
     pub(crate) required: bool,
@@ -418,12 +479,22 @@ impl Spec {
     fn new(name: Text) -> Spec {
         Spec {
             parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
+            groups: [ArgGroup::new(b""); 4], group_count: 0,
             args: [Arg::new(b""); 8], len: 0, valid: true,
         }
     }
 
     pub(crate) fn error(&self, kind: ErrorKind, offset: usize, argument: Text) -> Error {
         Error { kind, argument, offset, command: self.name }
+    }
+
+    fn required_group_member(&self, id: &Text) -> bool {
+        let mut i = 0usize;
+        while i < self.group_count {
+            if self.groups[i].required && self.groups[i].has(id) { return true; }
+            i += 1;
+        }
+        false
     }
 
     fn contains(&self, id: &Text) -> bool {
@@ -440,6 +511,25 @@ impl Spec {
             return Err(self.error(ErrorKind::InvalidDefinition, 0, self.name));
         }
         let mut i = 0usize;
+        while i < self.group_count {
+            let g = &self.groups[i];
+            let bad = self.error(ErrorKind::InvalidDefinition, 0, g.id);
+            if !g.valid || !g.id.label() || g.len == 0 || self.contains(&g.id) { return Err(bad); }
+            if g.conflict.len > 0 && !self.contains(&g.conflict) { return Err(bad); }
+            if g.dependency.len > 0 && !self.contains(&g.dependency) { return Err(bad); }
+            let mut j = 0usize;
+            while j < i {
+                if self.groups[j].id.same(&g.id) { return Err(bad); }
+                j += 1;
+            }
+            j = 0;
+            while j < g.len {
+                if !self.contains(&g.members[j]) { return Err(bad); }
+                j += 1;
+            }
+            i += 1;
+        }
+        i = 0;
         let mut variable = false;
         let mut optional = false;
         while i < self.len {
@@ -492,6 +582,13 @@ impl Command {
 
     pub fn name<const N: usize>(mut self, name: &[u8; N]) -> Command {
         self.root.name = Text::from(name);
+        self
+    }
+
+    pub fn group(mut self, group: ArgGroup) -> Command {
+        if self.root.group_count == 4 { self.root.valid = false; return self; }
+        self.root.groups[self.root.group_count] = group;
+        self.root.group_count += 1;
         self
     }
 
@@ -644,11 +741,39 @@ impl Command {
             let mut i = 0usize;
             while i < spec.len {
                 let arg = &spec.args[i];
+                if spec.required_group_member(&arg.id) && !arg.required {
+                    i += 1;
+                    continue;
+                }
                 line.byte(b' ');
                 if !arg.required { line.byte(b'['); }
                 arg.write(&mut line, false);
                 if !arg.required { line.byte(b']'); }
                 i += 1;
+            }
+            let mut g = 0usize;
+            while g < spec.group_count {
+                let group = &spec.groups[g];
+                if group.required {
+                    line.text(b" <");
+                    let mut j = 0usize;
+                    while j < group.len {
+                        if j > 0 { line.byte(b'|'); }
+                        let mut k = 0usize;
+                        while k < spec.len {
+                            let mut member = spec.args[k];
+                            if member.id.same(&group.members[j]) {
+                                if let ArgAction::Append = member.action { member.action = ArgAction::Set; }
+                                member.write(&mut line, false);
+                                break;
+                            }
+                            k += 1;
+                        }
+                        j += 1;
+                    }
+                    line.byte(b'>');
+                }
+                g += 1;
             }
             if self.has_children(id) {
                 if spec.required { line.text(b" <COMMAND>"); } else { line.text(b" [COMMAND]"); }

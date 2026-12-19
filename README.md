@@ -291,3 +291,27 @@ Arguments accept up to four long aliases and four short aliases. Use `alias`, `v
 Apply `Arg::require_equals(true)` to a value option to require `--name=value` or `-n=value`. Separated and directly attached forms return `ErrorKind::NoEquals` at the flag offset.
 
 Use `Command::get_subcommands()` to iterate immediate children in declaration order. `find_subcommand` searches one level at a time. Each borrowed `Subcommand` view supports `get_name`, `has_subcommands`, `get_subcommands` and `find_subcommand` without copying the tree.
+
+### Argument groups
+
+```rattle
+let source = rally::ArgGroup::new(b"source")
+    .arg(b"file").arg(b"stdin").required(true);
+let cmd = rally::builder::Command::new(b"tool")
+    .arg(rally::Arg::new(b"file").long(b"file"))
+    .arg(rally::Arg::new(b"stdin").long(b"stdin").action(rally::ArgAction::SetTrue))
+    .group(source);
+```
+
+A group accepts at most one distinct member unless `multiple(true)`
+is set. The example requires exactly one source. Look up `source` with
+`get_one` or `get_many` to read the selected member IDs as `Value::Text`.
+Repeated append occurrences contribute separate IDs. A delimiter-split
+word contributes one. Defaults do not select a member. A selected group
+can require another argument with `requires_arg` or exclude one with
+`conflicts_with`. Groups refer to arguments on the same command only.
+
+Each command stores up to four groups of eight members each. The original
+24 ordinary match slots are separate from the space reserved for group
+IDs. Usage lists required alternatives and spells out optional flags
+individually where Clap may collapse them into `[OPTIONS]`.

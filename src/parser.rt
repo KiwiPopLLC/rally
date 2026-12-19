@@ -13,10 +13,10 @@ pub enum ValueSource { CommandLine, EnvVariable, DefaultValue }
 pub struct Missing {}
 
 #[derive(Copy, Drop)]
-struct Hit { id: Text, value: Value, source: ValueSource, offset: usize }
+struct Hit { first: bool, id: Text, value: Value, source: ValueSource, offset: usize }
 
 #[derive(Copy, Drop)]
-pub struct Matches { hits: [Hit; 24], len: usize }
+pub struct Matches { hits: [Hit; 120], len: usize }
 
 #[derive(Drop)]
 pub struct Values<'a> { matches: &'a Matches, key: Text, index: usize, back: usize }
@@ -112,8 +112,8 @@ impl ArgMatches {
 
 impl Matches {
     fn new() -> Matches {
-        let empty = Hit { id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
-        Matches { hits: [empty; 24], len: 0 }
+        let empty = Hit { first: true, id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
+        Matches { hits: [empty; 120], len: 0 }
     }
 
     pub(crate) fn find(&self, id: &Text) -> Result<usize, Missing> {
@@ -178,7 +178,7 @@ impl Matches {
 
     fn insert(&mut self, spec: &Spec, arg: &Arg, offset: usize, value: Value, source: ValueSource) -> Result<(), Error> {
         if self.len >= 24 { return Err(spec.error(ErrorKind::TooManyValues, offset, arg.id)); }
-        self.hits[self.len] = Hit { id: arg.id, value, source, offset };
+        self.hits[self.len] = Hit { first: true, id: arg.id, value, source, offset };
         self.len += 1;
         Ok(())
     }
@@ -220,6 +220,7 @@ impl Matches {
                 Err(e) => return Err(e),
             };
             if let Err(e) = self.insert(spec, arg, start, value, source) { return Err(e); }
+            self.hits[self.len - 1].first = start == word.start;
             if end == word.end { return Ok(()); }
             start = end + 1;
         }
@@ -342,6 +343,41 @@ impl Matches {
                 if let Err(e) = self.insert(spec, arg, end, default, ValueSource::DefaultValue) { return Err(e); }
             }
             i += 1;
+        }
+        // Up to 24 ordinary hits plus one per occurrence for each of
+        // four groups. A delimited word contributes only its first value.
+        let ordinary = self.len;
+        let mut group = 0usize;
+        while group < spec.group_count {
+            let g = &spec.groups[group];
+            let before = self.len;
+            let mut chosen = Text::empty();
+            let mut j = 0usize;
+            while j < ordinary {
+                let hit = self.hits[j];
+                if hit.first && g.has(&hit.id) && self.explicit(&hit.id) {
+                    if !g.multiple && self.len != before && !chosen.same(&hit.id) {
+                        return Err(spec.error(ErrorKind::ArgumentConflict, hit.offset, hit.id));
+                    }
+                    chosen = hit.id;
+                    self.hits[self.len] = Hit { first: true, id: g.id, value: Value::Text(hit.id),
+                        source: hit.source, offset: hit.offset };
+                    self.len += 1;
+                }
+                j += 1;
+            }
+            if before == self.len {
+                if g.required { return Err(spec.error(ErrorKind::MissingRequiredArgument, end, g.id)); }
+            } else {
+                let offset = self.hits[before].offset;
+                if g.conflict.len != 0 && self.explicit(&g.conflict) {
+                    return Err(spec.error(ErrorKind::ArgumentConflict, offset, g.id));
+                }
+                if g.dependency.len != 0 && !self.explicit(&g.dependency) {
+                    return Err(spec.error(ErrorKind::MissingRequiredArgument, offset, g.dependency));
+                }
+            }
+            group += 1;
         }
         Ok(())
     }

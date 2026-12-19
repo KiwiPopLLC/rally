@@ -1,3 +1,4 @@
+mod groups;
 mod nested;
 mod environment;
 mod derive;
@@ -73,6 +74,8 @@ fn renamed() -> u8 {
 }
 
 fn main() -> u8 {
+    let g = groups::run();
+    if g != 0 { return g; }
     let code = nested::run();
     if code != 0 { return code; }
     let code = environment::run();
