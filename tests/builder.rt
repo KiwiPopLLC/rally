@@ -16,7 +16,14 @@ fn app() -> Command {
 }
 
 fn options(spec: &Command) -> u8 {
-    let m = match spec.try_get_matches_from(b"app -vvp8080 --no-color --format=json --cache 1 -ta,b --tag c -- -x") {
+    if !spec.get_name().is(b"app") || spec.has_subcommands() { return 230; }
+    let mut args = spec.get_arguments();
+    if args.len() != 8 { return 231; }
+    let first = match args.next() { Ok(a) => a, Err(_) => return 232 };
+    if !first.get_id().is(b"verbose") || first.is_positional() { return 233; }
+    match first.get_short() { Ok(118) => {}, _ => return 234 }
+    if let Ok(_) = first.get_env() { return 235; }
+    let mut m = match spec.try_get_matches_from(b"app -vvp8080 --no-color --format=json --cache 1 -ta,b --tag c -- -x") {
         Ok(m) => m, Err(_) => return 30,
     };
     if m.get_flag(b"color") || m.get_flag(b"quiet") || !m.get_flag(b"cache") { return 31; }
@@ -30,6 +37,14 @@ fn options(spec: &Command) -> u8 {
     match tags.next() { Ok(Value::Text(t)) => if !t.is(b"b") { return 40; }, _ => return 41 }
     match tags.next() { Ok(Value::Text(t)) => if !t.is(b"c") { return 42; }, _ => return 43 }
     if let Ok(_) = tags.next() { return 44; }
+    let mut removed = match m.remove_many(b"tag") { Ok(v) => v, Err(_) => return 220 };
+    if removed.len() != 3 || m.contains_id(b"tag") { return 221; }
+    match removed.next_back() { Ok(Value::Text(t)) => if !t.is(b"c") { return 222; }, _ => return 223 }
+    match removed.next() { Ok(Value::Text(t)) => if !t.is(b"a") { return 224; }, _ => return 225 }
+    if removed.len() != 1 { return 226; }
+    match m.remove_one(b"port") { Ok(Value::U32(8080)) => {}, _ => return 227 }
+    if let Ok(_) = m.remove_one(b"port") { return 228; }
+    if !m.contains_id(b"path") { return 229; }
     let defaults = match spec.try_get_matches_from_prefix(b"app -vTRAILER", 3) {
         Ok(m) => m, Err(_) => return 45,
     };

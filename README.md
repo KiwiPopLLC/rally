@@ -246,26 +246,30 @@ The [tests](tests/main.rt) cover valid commands, revised names and ranges,
 both boundaries, unknown and repeated flags, missing values, invalid
 digits, long numbers and bounded help output.
 
+Inspect a command with `get_arguments()`, `get_name()`, `get_version()` and
+`get_about()`. Argument metadata getters return `Err(Missing {})` for absent
+flags and labels. On mutable matches, `remove_many(id)` takes all values in
+input order. Use `next()`, `next_back()` and `len()` on the owned result.
+`remove_one(id)` removes the argument and returns its first value.
+
 ## Build and test
 
-All executable source, including the tests, is Rattle. The [crates](crates)
-file lists crate roots and their dependencies in the format read by the
-[pinned Rattle Stage 0 compiler](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/reference/stage0).
+Use the [self-hosted Rattle compiler at 3237c1496](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle#building-from-source)
+on x86-64 Linux. Put its `rattle/build` directory on `PATH` and run these
+commands in Bash from the repository root.
 
-Build AnTT for that revision. Set `ANTT` to its absolute executable path
-and `X86_MODEL` to the checkout’s `x86-model` directory. Use paths without
-spaces and a fresh `WORK` directory for each build. Point `SKIPPED` and
-`UNCOMPILED` at an empty file so unsupported items fail the build.
+```bash
+manifest=crates
+mapfile -t inputs < <(sed 's/ /=/; s/ /,/g' "$manifest")
+rattle build --unproved --crate-name app --output ./test-app \
+    --library-crates core,os "${inputs[@]}" && ./test-app
+```
 
-From the repository root, invoke the compiler as
-`stage0.sh --unproved crates ./test-app`. Check that the compiler reports
-`skipped`, `uncompiled` and `stubs` are empty. Run `./test-app` on x86-64
-Linux or `qemu-x86_64 -cpu max ./test-app` on ARM Linux. A zero exit
-status means the tests passed. Stage 0 does not verify source contracts
-or borrowing. Use trusted local fixtures only.
+A successful test exits with zero. This build skips proofs. Use trusted
+local fixtures only.
 
 For the [process test](tests/process.rt), build [crates-process](crates-process)
-in a fresh work directory. Set `RALLY_LABEL` to `dog=kiwi` and
+by setting `manifest=crates-process`. Set `RALLY_LABEL` to `dog=kiwi` and
 `RALLY_DEBUG` to `true`. Run with these additional inputs. An empty
 argument is a separate argument of length zero.
 

@@ -386,3 +386,65 @@ fn parse<const N: usize>(
         _ => Err(spec.error(ErrorKind::InvalidDefinition, start, arg.id)),
     }
 }
+
+/// Values moved out of a match, in command-line order.
+#[derive(Drop)]
+pub struct RemovedValues {
+    values: [Value; 24],
+    front: usize,
+    back: usize,
+}
+
+impl RemovedValues {
+    pub fn len(&self) -> usize { self.back - self.front }
+
+    pub fn next(&mut self) -> Result<Value, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.front += 1;
+        Ok(self.values[self.front - 1])
+    }
+
+    pub fn next_back(&mut self) -> Result<Value, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.back -= 1;
+        Ok(self.values[self.back])
+    }
+}
+
+impl Matches {
+    pub fn remove_many<const N: usize>(&mut self, id: &[u8; N]) -> Result<RemovedValues, Missing> {
+        let key = Text::from(id);
+        let mut removed = RemovedValues { values: [Value::Bool(false); 24], front: 0, back: 0 };
+        let mut i = 0usize;
+        while i < self.len {
+            let hit = self.hits[i];
+            if hit.id.same(&key) {
+                removed.values[removed.back] = hit.value;
+                removed.back += 1;
+            } else {
+                self.hits[i - removed.back] = hit;
+            }
+            i += 1;
+        }
+        if removed.back == 0 { return Err(Missing {}); }
+        self.len -= removed.back;
+        Ok(removed)
+    }
+
+    pub fn remove_one<const N: usize>(&mut self, id: &[u8; N]) -> Result<Value, Missing> {
+        match self.remove_many(id) {
+            Ok(mut values) => values.next(),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl ArgMatches {
+    pub fn remove_one<const N: usize>(&mut self, id: &[u8; N]) -> Result<Value, Missing> {
+        self.levels[0].remove_one(id)
+    }
+
+    pub fn remove_many<const N: usize>(&mut self, id: &[u8; N]) -> Result<RemovedValues, Missing> {
+        self.levels[0].remove_many(id)
+    }
+}

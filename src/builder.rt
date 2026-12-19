@@ -586,3 +586,53 @@ impl Command {
         Ok(line.len)
     }
 }
+
+impl Arg {
+    pub fn get_id(&self) -> &Text { &self.id }
+    pub fn get_action(&self) -> &ArgAction { &self.action }
+    pub fn get_value_parser(&self) -> &ValueParser { &self.parser }
+    pub fn is_positional(&self) -> bool { self.positional() }
+    pub fn is_required_set(&self) -> bool { self.required }
+    pub fn is_allow_hyphen_values_set(&self) -> bool { self.allow_hyphens }
+
+    pub fn get_long(&self) -> Result<&Text, crate::parser::Missing> { present(&self.long) }
+    pub fn get_help(&self) -> Result<&Text, crate::parser::Missing> { present(&self.help) }
+    pub fn get_env(&self) -> Result<&Text, crate::parser::Missing> { present(&self.env) }
+
+    pub fn get_short(&self) -> Result<u8, crate::parser::Missing> {
+        if self.short == 0 { return Err(crate::parser::Missing {}); }
+        Ok(self.short)
+    }
+
+    pub fn get_value_delimiter(&self) -> Result<u8, crate::parser::Missing> {
+        if self.delimiter == 0 { return Err(crate::parser::Missing {}); }
+        Ok(self.delimiter)
+    }
+}
+
+fn present(text: &Text) -> Result<&Text, crate::parser::Missing> {
+    if text.len == 0 { return Err(crate::parser::Missing {}); }
+    Ok(text)
+}
+
+#[derive(Drop)]
+pub struct Arguments<'a> { command: &'a Command, index: usize }
+
+impl<'a> Arguments<'a> {
+    pub fn len(&self) -> usize { self.command.root.len - self.index }
+
+    pub fn next(&mut self) -> Result<&'a Arg, crate::parser::Missing> {
+        if self.len() == 0 { return Err(crate::parser::Missing {}); }
+        self.index += 1;
+        Ok(&self.command.root.args[self.index - 1])
+    }
+}
+
+impl Command {
+    pub fn get_name(&self) -> &Text { &self.root.name }
+    pub fn get_about(&self) -> Result<&Text, crate::parser::Missing> { present(&self.root.about) }
+    pub fn get_version(&self) -> Result<&Text, crate::parser::Missing> { present(&self.root.version) }
+    pub fn is_subcommand_required_set(&self) -> bool { self.root.required }
+    pub fn has_subcommands(&self) -> bool { self.len > 0 }
+    pub fn get_arguments(&self) -> Arguments<'_> { Arguments { command: self, index: 0 } }
+}
