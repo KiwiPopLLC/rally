@@ -61,12 +61,7 @@ impl Arg {
     pub(super) fn template_description<const N: usize>(&self, line: &mut Line<N>, long: bool, message: &Text) {
         expanded(line, message);
         let default = !self.default.is_empty() && !self.hide_default;
-        let mut count = 0usize;
-        let mut i = 0usize;
-        while i < self.alias_count {
-            if self.visible[i] { count += 1; }
-            i += 1;
-        }
+        let count = self.visible_count();
         if !default && count == 0 { return; }
         if message.len > 0 {
             if long { line.text(b"\n          \n          "); } else { line.byte(32); }
@@ -79,19 +74,7 @@ impl Arg {
                 if long { line.text(b"\n          "); } else { line.byte(32); }
             }
         }
-        if count == 0 { return; }
-        if count == 1 { line.text(b"[alias: "); } else { line.text(b"[aliases: "); }
-        i = 0;
-        while i < self.alias_count {
-            if self.visible[i] {
-                line.text(b"--");
-                self.aliases[i].write(line);
-                count -= 1;
-                if count != 0 { line.text(b", "); }
-            }
-            i += 1;
-        }
-        line.byte(b']');
+        if count != 0 { self.write_aliases(line); }
     }
 
     pub fn next_line_help(mut self, yes: bool) -> Self { self.next_line = yes; self }
@@ -293,7 +276,7 @@ impl Command {
             let mut i = 0usize;
             while i < self.len {
                 let c = &self.children[i];
-                if c.parent == id && !c.hidden && c.name.len > width { width = c.name.len; }
+                if c.parent == id && !c.hidden && c.heading_width() > width { width = c.heading_width(); }
                 i += 1;
             }
             i = 0;
@@ -303,12 +286,16 @@ impl Command {
                     if previous { line.byte(10); }
                     previous = true;
                     line.text(b"  ");
-                    c.name.write(line);
+                    c.write_heading(line);
                     let about = if c.about.len > 0 { &c.about } else { &c.long_about };
-                    if about.len > 0 {
+                    if about.len > 0 || c.has_visible_aliases() {
                         if spec.help.next_line { line.byte(10); pad(line, 10); }
-                        else { pad(line, width + 2 - c.name.len); }
+                        else { pad(line, width + 2 - c.heading_width()); }
                         expanded(line, about);
+                        if c.has_visible_aliases() {
+                            if about.len > 0 { line.byte(32); }
+                            c.write_aliases(line);
+                        }
                     }
                 }
                 i += 1;

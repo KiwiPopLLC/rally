@@ -1,0 +1,96 @@
+//! Adapted from Clap's builder/arg_aliases.rs and arg_aliases_short.rs.
+use rally::{Arg, ArgAction, Text, builder::{Aliases, Command}};
+
+fn names<const N: usize>(mut got: Aliases<Text>, expected: &[Text; N]) -> bool {
+    if got.len() != N { return false; }
+    let mut i = 0usize;
+    while i < N {
+        let t = match got.next() { Ok(v) => v, _ => return false };
+        if t.len() != expected[i].len() { return false; }
+        let mut j = 0usize;
+        while j < t.len() {
+            if t.bytes()[j] != expected[i].bytes()[j] { return false; }
+            j += 1;
+        }
+        i += 1;
+    }
+    got.is_empty()
+}
+
+fn argument() -> u8 {
+    let a = Text::from(b"alias1");
+    let b = Text::from(b"alias2");
+    let c = Text::from(b"alias3");
+    let d = Text::from(b"alias4");
+    let e = Text::from(b"alias5");
+    let f = Text::from(b"alias6");
+    let base = Arg::new(b"values").long(b"aliases").action(ArgAction::Count);
+    if let Ok(_) = base.get_all_aliases() { return 1; }
+    if let Ok(_) = base.get_visible_short_aliases() { return 2; }
+    let hidden = base.aliases(&[a,b,c]).short_aliases(b"abc");
+    match hidden.get_visible_aliases() { Ok(l) => if !l.is_empty() { return 3; }, _ => return 4 }
+    match hidden.get_visible_short_aliases() { Ok(l) => if !l.is_empty() { return 5; }, _ => return 6 }
+    let arg = hidden.visible_aliases(&[d,e,f]).visible_short_aliases(b"def");
+    if let Ok(_) = arg.get_short_and_visible_aliases() { return 7; }
+    match arg.get_aliases() { Ok(l) => if !names(l, &[a,b,c]) { return 8; }, _ => return 9 }
+    match arg.get_visible_aliases() { Ok(l) => if !names(l, &[d,e,f]) { return 10; }, _ => return 11 }
+    match arg.get_all_aliases() { Ok(l) => if !names(l, &[a,b,c,d,e,f]) { return 12; }, _ => return 13 }
+    match arg.get_long_and_visible_aliases() {
+        Ok(l) => if !names(l, &[Text::from(b"aliases"),d,e,f]) { return 14; }, _ => return 15,
+    }
+    let mut flags = match arg.get_all_short_aliases() { Ok(l) => l, _ => return 16 };
+    if flags.len() != 6 { return 17; }
+    match flags.next() { Ok(b'a') => {}, _ => return 18 }
+    match flags.next_back() { Ok(b'f') => {}, _ => return 19 }
+    match flags.get(3) { Ok(b'e') => {}, _ => return 20 }
+    if let Ok(_) = flags.get(4) { return 21; }
+    let short = arg.short(b'z');
+    match short.get_short_and_visible_aliases() {
+        Ok(l) => {
+            if l.len() != 4 { return 22; }
+            match l.get(0) { Ok(b'z') => {}, _ => return 23 }
+            match l.get(1) { Ok(b'd') => {}, _ => return 24 }
+        }
+        _ => return 25,
+    }
+    let cmd = Command::new(b"t").infer_long_args(true).arg(short);
+    match cmd.try_get_matches_from(b"t -afz --alias2 --alias6 --ali") {
+        Ok(m) => if m.get_count(b"values") != 6 || m.contains_id(b"alias2") { return 26; },
+        _ => return 27,
+    }
+    if let Ok(_) = Command::new(b"t").arg(short.visible_short_alias(b'g')).validate() { return 28; }
+    if let Ok(_) = Command::new(b"t").arg(short.alias(b"alias7")).validate() { return 29; }
+    if let Ok(_) = cmd.arg(Arg::new(b"other").short(b'f')).validate() { return 30; }
+    0
+}
+
+pub fn run() -> u8 {
+    let rc = argument();
+    if rc != 0 { return rc; }
+    let ask = Text::from(b"ask");
+    let find = Text::from(b"find");
+    let query = Text::from(b"query");
+    let list = Text::from(b"list");
+    let child = Command::new(b"query").short_flag(b'Q').long_flag(b"query")
+        .aliases(&[find]).visible_aliases(&[ask]).about(b"Search")
+        .short_flag_aliases(b"q").visible_short_flag_aliases(b"X")
+        .long_flag_aliases(&[Text::from(b"lookup")]).visible_long_flag_aliases(&[list]);
+    if !names(child.get_aliases(), &[find]) || !names(child.get_all_aliases(), &[find,ask]) { return 31; }
+    if child.get_all_short_flag_aliases().len() != 2 || child.get_all_long_flag_aliases().len() != 2 { return 32; }
+    let cmd = Command::new(b"ct").subcommand(child).help_template(b"{subcommands}");
+    let sub = match cmd.find_subcommand(b"find") { Ok(s) => s, _ => return 33 };
+    if !names(sub.get_name_and_visible_aliases(), &[query,ask]) { return 34; }
+    if !names(sub.get_visible_long_flag_aliases(), &[list]) { return 35; }
+    match sub.get_visible_short_flag_aliases().get(0) { Ok(b'X') => {}, _ => return 36 }
+    let mut out = [0u8; 256];
+    let n = match cmd.render_help(&mut out) { Ok(v) => v, _ => return 37 };
+    let expected = b"  query, -Q, --query  Search [aliases: -X, --list, ask]\n  help                Print this message or the help of the given subcommand(s)\n";
+    check_help(&out, n, expected)
+}
+
+fn check_help<const M: usize>(out: &[u8; 256], n: usize, expected: &[u8; M]) -> u8 {
+    if n != M { return 38; }
+    let mut i = 0usize;
+    while i < n { if out[i] != expected[i] { return 39; } i += 1; }
+    0
+}

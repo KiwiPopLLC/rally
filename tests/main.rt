@@ -1,3 +1,4 @@
+mod aliases;
 mod defaults;
 mod optional;
 mod positions;
@@ -85,6 +86,7 @@ fn renamed() -> u8 {
 }
 
 fn main() -> u8 {
+    let aliases_rc = aliases::run(); if aliases_rc != 0 { return aliases_rc; }
     let d = defaults::run(); if d != 0 { return d; }
     let opt = optional::run(); if opt != 0 { return opt; }
     let code = positions::run(); if code != 0 { return code; }

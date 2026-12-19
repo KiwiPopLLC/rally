@@ -148,7 +148,7 @@ fn aliases() -> u8 {
     if let Err(_) = sub.find_subcommand(b"pkg") { return 162; }
     let mut out = [0u8; 512];
     let n = match cmd.render_help(&mut out) { Ok(n) => n, _ => return 163 };
-    if !contains(&out, n, b"[aliases: setup]") || contains(&out, n, b"add") { return 164; }
+    if !contains(&out, n, b"[alias: setup]") || contains(&out, n, b"add") { return 164; }
     let n = match cmd.render_subcommand_help(b"add pkg", &mut out) { Ok(n) => n, _ => return 165 };
     if !contains(&out, n, b"t install package") { return 166; }
     let collision = Command::new(b"t").subcommand(Command::new(b"install").alias(b"add"))

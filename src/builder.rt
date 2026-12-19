@@ -2,6 +2,8 @@
 use crate::error::{Error, ErrorKind};
 use crate::{Line, Word};
 mod template;
+mod aliases;
+pub use aliases::Aliases;
 use template::Help;
 
 #[derive(Copy, Drop)]
@@ -287,10 +289,11 @@ pub struct Arg {
     pub(crate) id: Text,
     pub(crate) long: Text,
     pub(crate) short: u8,
-    aliases: [Text; 4],
+    aliases: [Text; 6],
     alias_count: usize,
-    visible: [bool; 4],
-    short_aliases: [u8; 4],
+    visible: [bool; 6],
+    short_aliases: [u8; 6],
+    short_visible: [bool; 6],
     short_count: usize,
     pub(crate) action: ArgAction,
     pub(crate) parser: ValueParser,
@@ -333,8 +336,8 @@ impl Arg {
         let name = Text::from(id);
         Arg {
             position: 0, id: name, long: Text::empty(), short: 0, action: ArgAction::Set,
-            aliases: [Text::empty(); 4], alias_count: 0, visible: [false; 4],
-            short_aliases: [0u8; 4], short_count: 0,
+            aliases: [Text::empty(); 6], alias_count: 0, visible: [false; 6],
+            short_aliases: [0u8; 6], short_visible: [false; 6], short_count: 0,
             overrides: [Text::empty(); 4], override_count: 0,
             exclusive: false, shared: false, inherited: false, parser: ValueParser::String, required: false, conflict: [Text::empty(); 4],
             conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
@@ -382,7 +385,7 @@ impl Arg {
     }
 
     fn add_alias(mut self, name: Text, visible: bool) -> Arg {
-        if self.alias_count == 4 || !name.label() || self.has_long(&name) {
+        if self.alias_count == 6 || !name.label() || self.has_long(&name) {
             self.valid = false;
             return self;
         }
@@ -392,13 +395,17 @@ impl Arg {
         self
     }
 
-    pub fn short_alias(mut self, flag: u8) -> Arg {
-        if self.short_count == 4 || flag < 33 || flag > 126 || flag == b'-'
+    pub fn short_alias(self, flag: u8) -> Arg { self.add_short_alias(flag, false) }
+    pub fn visible_short_alias(self, flag: u8) -> Arg { self.add_short_alias(flag, true) }
+
+    fn add_short_alias(mut self, flag: u8, visible: bool) -> Arg {
+        if self.short_count == 6 || flag < 33 || flag > 126 || flag == b'-'
             || flag == b'=' || self.has_short(flag) {
             self.valid = false;
             return self;
         }
         self.short_aliases[self.short_count] = flag;
+        self.short_visible[self.short_count] = visible;
         self.short_count += 1;
         self
     }
@@ -837,17 +844,10 @@ impl Arg {
         } else { &self.help };
         if template { self.template_description(out, long, message); return; }
         if message.len != 0 { out.text(b"  "); message.write(out); }
-        let mut i = 0usize;
-        let mut shown = false;
-        while i < self.alias_count {
-            if self.visible[i] {
-                if shown { out.text(b", "); } else { out.text(b" [aliases: "); }
-                self.aliases[i].write(out);
-                shown = true;
-            }
-            i += 1;
+        if self.visible_count() != 0 {
+            out.byte(32);
+            self.write_aliases(out);
         }
-        if shown { out.byte(b']'); }
         if !self.default.is_empty() && !self.hide_default {
             out.text(b" [default ");
             self.default.write(out);
@@ -918,9 +918,8 @@ impl ArgGroup {
 #[derive(Copy, Drop)]
 pub(crate) struct Spec {
     flags: Arg,
-    short_visible: [bool; 4],
-    aliases: [Text; 4],
-    visible: [bool; 4],
+    aliases: [Text; 6],
+    visible: [bool; 6],
     alias_count: usize,
     infer: bool,
     infer_long: bool,
@@ -983,8 +982,8 @@ impl Spec {
 
     fn new(name: Text) -> Spec {
         Spec {
-            flags: Arg::new(b"command"), short_visible: [false; 4],
-            aliases: [Text::empty(); 4], visible: [false; 4], alias_count: 0, infer: false, infer_long: false,
+            flags: Arg::new(b"command"),
+            aliases: [Text::empty(); 6], visible: [false; 6], alias_count: 0, infer: false, infer_long: false,
             hidden: false, no_help: false, no_help_subcommand: false, no_version: false, propagate_version: false,
             help_if_empty: false, negate_requirements: false, args_conflict: false, precedence: false, missing_pos: false, external: false,
             override_self: false, parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
@@ -1378,10 +1377,8 @@ impl Command {
     pub fn short_flag_alias(self, flag: u8) -> Command { self.add_short_flag(flag, false) }
     pub fn visible_short_flag_alias(self, flag: u8) -> Command { self.add_short_flag(flag, true) }
     fn add_short_flag(mut self, flag: u8, visible: bool) -> Command {
-        let n = self.root.flags.short_count;
         if self.root.flags.has_short(flag) { return self; }
-        self.root.flags = self.root.flags.short_alias(flag);
-        if n < self.root.flags.short_count { self.root.short_visible[n] = visible; }
+        self.root.flags = self.root.flags.add_short_alias(flag, visible);
         self
     }
 
@@ -1404,7 +1401,7 @@ impl Command {
     }
     fn add_command_alias(mut self, name: Text, visible: bool) -> Command {
         let n = self.root.alias_count;
-        if n >= 4 || !name.label() || self.root.named(&name) {
+        if n >= 6 || !name.label() || self.root.named(&name) {
             self.root.valid = false;
             return self;
         }
@@ -1783,44 +1780,15 @@ impl Command {
                     while k < self.len {
                         if self.children[k].parent != id || self.children[k].hidden { k += 1; continue; }
                         line.text(b"  ");
-                        self.children[k].name.write(&mut line);
-                        let f = &self.children[k].flags;
-                        if f.short != 0 { line.text(b", -"); line.byte(f.short); }
-                        if f.long.len > 0 { line.text(b", --"); f.long.write(&mut line); }
+                        let child = &self.children[k];
+                        child.write_heading(&mut line);
                         line.text(b"  ");
-                        if self.children[k].about.len != 0 { self.children[k].about.write(&mut line); }
-                        else { self.children[k].long_about.write(&mut line); }
-                        let mut shown = false;
-                        let mut alias = 0usize;
-                        while alias < self.children[k].alias_count {
-                            if self.children[k].visible[alias] {
-                                if shown { line.text(b", "); } else { line.text(b" [aliases: "); }
-                                self.children[k].aliases[alias].write(&mut line);
-                                shown = true;
-                            }
-                            alias += 1;
+                        if child.about.len != 0 { child.about.write(&mut line); }
+                        else { child.long_about.write(&mut line); }
+                        if child.has_visible_aliases() {
+                            line.byte(32);
+                            child.write_aliases(&mut line);
                         }
-                        alias = 0;
-                        while alias < f.short_count {
-                            if self.children[k].short_visible[alias] {
-                                if shown { line.text(b", "); } else { line.text(b" [aliases: "); }
-                                line.byte(b'-');
-                                line.byte(f.short_aliases[alias]);
-                                shown = true;
-                            }
-                            alias += 1;
-                        }
-                        alias = 0;
-                        while alias < f.alias_count {
-                            if f.visible[alias] {
-                                if shown { line.text(b", "); } else { line.text(b" [aliases: "); }
-                                line.text(b"--");
-                                f.aliases[alias].write(&mut line);
-                                shown = true;
-                            }
-                            alias += 1;
-                        }
-                        if shown { line.byte(b']'); }
                         line.byte(b'\n');
                         k += 1;
                     }

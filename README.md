@@ -361,7 +361,27 @@ argument is a separate argument of length zero.
 | Unset | One 17,000-byte argument | 14 |
 | 5,000 zero digits | `file` | 15 |
 
-Arguments accept up to four long aliases and four short aliases. Use `alias`, `visible_alias` or `short_alias` on `Arg`. They all resolve to the original argument ID. Only visible long aliases appear in help. Validation checks aliases for collisions.
+Arguments accept up to six long aliases and six short aliases. Use
+`alias`, `visible_alias`, `short_alias` and `visible_short_alias` on `Arg`.
+Their plural forms accept a borrowed array of `Text` for long names or
+ASCII bytes for short flags. All spellings resolve to the original ID.
+Validation checks capacity and collisions. Help lists visible short
+aliases first, then visible long aliases.
+
+```rust
+let arg = Arg::new(b"log").long(b"log").short(b'l')
+    .aliases(&[Text::from(b"trace"), Text::from(b"logging")])
+    .visible_short_aliases(b"vd").action(ArgAction::Count);
+```
+
+`get_all_aliases`, `get_aliases` and `get_visible_aliases` select all,
+hidden and visible long aliases. `get_all_short_aliases` and
+`get_visible_short_aliases` select short flags. An absent list returns
+`Err(Missing)`. Filtering a configured list can return an empty snapshot.
+`get_long_and_visible_aliases` and `get_short_and_visible_aliases` require
+the primary spelling and put it first. Each `builder::Aliases<T>` snapshot
+supports `len`, `is_empty`, `get`, `next` and `next_back` over the remaining
+names in declaration order. See [the alias tests](tests/aliases.rt).
 
 `get_many` supports `len` and `next_back`. `indices_of` returns explicit command-line byte offsets in both directions. These use the same byte coordinates as `index_of` and exclude environment values and defaults.
 
@@ -460,7 +480,7 @@ strings with optional delimiter splitting. See [arity tests](tests/arity.rt).
 ### Subcommand aliases
 
 Use `Command::alias` for a hidden spelling or `visible_alias` to also
-list it in parent help. Each command accepts four aliases. Siblings
+list it in parent help. Each command accepts six aliases. Siblings
 must have distinct names and aliases. Both `find_subcommand` and
 `render_subcommand_help` understand aliases. Matches and usage retain
 canonical names at every depth.
@@ -474,8 +494,11 @@ takes priority. Prefixes do not affect `find_subcommand`. See the
 
 A child with `short_flag(b'Q').long_flag(b"query")` accepts `-Q` and
 `--query` alongside its name. Use `short_flag_alias` and `long_flag_alias`
-or their `visible_` forms, up to four of each kind. Repeat the singular
-builders for multiple aliases. Read the primary flags with
+or their `visible_` forms, up to six of each kind. For batches, use
+`aliases`, `short_flag_aliases`, `long_flag_aliases` or the corresponding
+`visible_` builders. Commands and borrowed subcommands expose alias
+snapshots directly, including empty lists. Use `get_name_and_visible_aliases`
+to include the primary command name. Read the primary flags with
 `get_short_flag` and `get_long_flag`. Short flags are single printable
 ASCII bytes. Long flags use the same label limits as options.
 `infer_subcommands(true)` also accepts unambiguous long flag prefixes.
