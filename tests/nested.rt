@@ -98,6 +98,7 @@ fn bounds() -> u8 {
 }
 
 pub fn run() -> u8 {
+    let rc = command_flags(); if rc != 0 { return rc; }
     let ext = external(); if ext != 0 { return ext; }
     let rc = hidden(); if rc != 0 { return rc; }
     let rc = inferred_options(); if rc != 0 { return rc; }
@@ -253,4 +254,60 @@ fn external() -> u8 {
     match plain.try_get_matches_from(b"tool plugin 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25") {
         Err(e) => match e.kind { ErrorKind::TooManyValues => 0, _ => 157 }, _ => 158,
     }
+}
+
+fn command_flags() -> u8 {
+    let app = Command::new(b"pkg").infer_subcommands(true)
+        .arg(Arg::new(b"a").short(b'a').action(ArgAction::Count))
+        .subcommand(Command::new(b"query").short_flag(b'Q').long_flag(b"query")
+            .short_flag_alias(b'Q').long_flag_alias(b"query")
+            .visible_short_flag_alias(b'X').visible_long_flag_alias(b"list")
+            .short_flag_alias(b'Z').long_flag_alias(b"lookup")
+            .arg(Arg::new(b"c").short(b'c').action(ArgAction::Count))
+            .subcommand(Command::new(b"info").short_flag(b'I').arg(Arg::new(b"n").short(b'n'))))
+        .subcommand(Command::new(b"quiet").long_flag(b"quiet"));
+    let q = match app.find_subcommand(b"query") { Ok(q) => q, _ => return 1 };
+    match q.get_short_flag() { Ok(b'Q') => {}, _ => return 2 }
+    match q.get_long_flag() { Ok(v) => if !v.is(b"query") { return 3; }, _ => return 4 }
+    let m = match app.try_get_matches_from(b"pkg -Qcc") { Ok(m) => m, _ => return 5 };
+    match m.subcommand_matches(b"query") { Ok(q) => if q.get_count(b"c") != 2 { return 6; }, _ => return 7 }
+    let m = match app.try_get_matches_from(b"pkg -aX -c") { Ok(m) => m, _ => return 8 };
+    if m.get_count(b"a") != 1 { return 9; }
+    match m.subcommand_matches(b"query") { Ok(q) => if q.get_count(b"c") != 1 { return 10; }, _ => return 11 }
+    let m = match app.try_get_matches_from(b"pkg -ZIn42") { Ok(m) => m, _ => return 12 };
+    let info = match m.subcommand_matches(b"query info") { Ok(q) => q, _ => return 13 };
+    match info.get_one(b"n") { Ok(Value::Text(v)) => if !v.is(b"42") { return 14; }, _ => return 15 }
+    if let Err(_) = app.try_get_matches_from(b"pkg --que -c") { return 16; }
+    if let Err(_) = app.try_get_matches_from(b"pkg --lis -c") { return 17; }
+    if let Err(_) = app.try_get_matches_from(b"pkg --lookup -c") { return 18; }
+    if let Err(_) = app.try_get_matches_from(b"pkg --query=abc") { return 19; }
+    if let Ok(_) = app.try_get_matches_from(b"pkg --qu") { return 20; }
+    if let Ok(_) = app.try_get_matches_from(b"pkg -- --query") { return 21; }
+    if let Ok(_) = app.try_get_matches_from(b"pkg -aQc") { return 22; }
+    match app.try_get_matches_from(b"pkg -Qz") {
+        Err(e) => if e.offset != 6 || !e.command.is(b"query") { return 23; }, _ => return 24,
+    }
+    match app.try_get_matches_from(b"pkg -Qh") {
+        Err(e) => match e.kind { ErrorKind::DisplayHelp => if !e.command.is(b"query") { return 25; }, _ => return 26 },
+        _ => return 27,
+    }
+    let mut out = [0u8; 512];
+    let n = match app.render_help(&mut out) { Ok(n) => n, _ => return 28 };
+    if !contains(&out, n, b"query, -Q, --query") || !contains(&out, n, b"[aliases: -X, --list]")
+        || contains(&out, n, b"lookup") { return 29; }
+    let n = match app.render_subcommand_help(b"query", &mut out) { Ok(n) => n, _ => return 30 };
+    if !contains(&out, n, b"pkg {query|--query|-Q}") { return 31; }
+    let exclusive = Command::new(b"pkg").args_conflicts_with_subcommands(true)
+        .arg(Arg::new(b"a").short(b'a').action(ArgAction::Count))
+        .subcommand(Command::new(b"query").short_flag(b'Q').long_flag(b"query"));
+    match exclusive.try_get_matches_from(b"pkg -aQ") {
+        Err(e) => match e.kind { ErrorKind::ArgumentConflict => {}, _ => return 35 }, _ => return 36,
+    }
+    match exclusive.try_get_matches_from(b"pkg -a --query") {
+        Err(e) => match e.kind { ErrorKind::ArgumentConflict => {}, _ => return 37 }, _ => return 38,
+    }
+    if let Ok(_) = app.subcommand(Command::new(b"again").short_flag(b'X')).validate() { return 32; }
+    if let Ok(_) = Command::new(b"pkg").subcommand(Command::new(b"x").long_flag(b"list")).arg(Arg::new(b"other").long(b"list")).validate() { return 33; }
+    if let Ok(_) = Command::new(b"pkg").subcommand(Command::new(b"bad").short_flag(b'h')).validate() { return 34; }
+    0
 }

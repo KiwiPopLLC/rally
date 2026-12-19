@@ -143,28 +143,33 @@ impl<'a, const N: usize> Input<'a, N> {
             let mut end = start;
             while end < token.end && self.bytes[end] != b'=' { end += 1; }
             let name = Text::read(self.bytes, start, end);
-            return match spec.resolve_long(&name, flags) { LongMatch::Unknown => false, _ => true };
+            return match spec.resolve_long(&name, flags) { LongMatch::Unknown => self.command.long_child(self.node, &name) != 0, _ => true };
         }
         while j < token.end {
             let flag = self.bytes[j];
             if (flags.help && flag == b'h') || (flags.version && flag == b'V') { return true; }
             let mut i = 0usize;
             while i < spec.len && !spec.args[i].has_short(flag) { i += 1; }
-            if i == spec.len { return false; }
+            if i == spec.len { return self.command.short_child(self.node, flag) != 0; }
             if spec.args[i].action.takes_values() { return true; }
             j += 1;
         }
         true
     }
 
-    fn long(&mut self, spec: &Spec, hits: &mut Matches, token: &Word, flags: Switches) -> Result<(), Error> {
+    fn long(&mut self, spec: &Spec, hits: &mut Matches, token: &Word, flags: Switches,
+        child: &mut usize) -> Result<(), Error> {
         let start = token.start + 2;
         let mut end = start;
         while end < token.end && self.bytes[end] != b'=' { end += 1; }
         let name = Text::read(self.bytes, start, end);
         let index = match spec.resolve_long(&name, flags) {
             LongMatch::Argument(i) => i,
-            LongMatch::Unknown => return Err(spec.error(ErrorKind::UnknownArgument, token.start, name)),
+            LongMatch::Unknown => {
+                *child = self.command.long_child(self.node, &name);
+                if *child != 0 { return Ok(()); }
+                return Err(spec.error(ErrorKind::UnknownArgument, token.start, name));
+            }
             LongMatch::Help => {
                 if end != token.end { return Err(spec.error(ErrorKind::TooManyValues, end, name)); }
                 return Err(spec.display(ErrorKind::DisplayHelp, token.start, Text::empty(), true));
@@ -180,7 +185,8 @@ impl<'a, const N: usize> Input<'a, N> {
         hits.flag(spec, arg, token.start, true)
     }
 
-    fn short(&mut self, spec: &Spec, hits: &mut Matches, token: &Word, flags: Switches) -> Result<(), Error> {
+    fn short(&mut self, spec: &Spec, hits: &mut Matches, token: &Word, flags: Switches,
+        child: &mut usize, tail: &mut Word) -> Result<(), Error> {
         let mut j = token.start + 1;
         while j < token.end {
             let flag = self.bytes[j];
@@ -189,6 +195,18 @@ impl<'a, const N: usize> Input<'a, N> {
             let mut i = 0usize;
             while i < spec.len && !spec.args[i].has_short(flag) { i += 1; }
             if i >= spec.len {
+                // Clap forwards a cluster suffix only when the command
+                // starts the cluster. Preserve the original byte indices.
+                if j == token.start + 1 || j + 1 == token.end || spec.args_conflict {
+                    *child = self.command.short_child(self.node, flag);
+                    if *child != 0 {
+                        if spec.args_conflict && j > token.start + 1 {
+                            return Err(spec.error(ErrorKind::ArgumentConflict, j, self.command.node(*child).name));
+                        }
+                        if j + 1 < token.end { *tail = Word { start: j, end: token.end }; }
+                        return Ok(());
+                    }
+                }
                 return Err(spec.error(ErrorKind::UnknownArgument, j, Text::read(self.bytes, j, j + 1)));
             }
             let arg = &spec.args[i];
@@ -215,28 +233,34 @@ impl<'a, const N: usize> Input<'a, N> {
         let mut options = true;
         let mut external = false;
         let mut argument_seen = false;
-        while self.cursor < self.len {
-            let word = self.word();
+        let mut tail = Word { start: 0, end: 0 };
+        let mut child = 0usize;
+        loop {
+            if child != 0 {
+                self.node = child;
+                argument_seen = false;
+                flags = command.switches(self.node);
+                result.depth += 1;
+                path[result.depth] = self.node;
+                result.levels[result.depth].override_self =
+                    result.levels[result.depth - 1].override_self || command.node(self.node).override_self;
+                result.names[result.depth] = command.node(self.node).name;
+                child = 0;
+            }
+            let clustered = tail.end != 0;
+            if !clustered && self.cursor >= self.len { break; }
+            let word = if clustered { Word { start: tail.start, end: tail.end } } else { self.word() };
+            tail.end = 0;
             if word.start == self.len { break; }
-            if options && matches(self.bytes, &word, b"--") { options = false; continue; }
+            if options && !clustered && matches(self.bytes, &word, b"--") { options = false; continue; }
             let conflict = argument_seen && command.node(self.node).args_conflict;
-            if options && !conflict {
-                let child = match command.find_child(self.node, self.bytes, &word, false) {
+            if options && !clustered && !conflict {
+                child = match command.find_child(self.node, self.bytes, &word, false) {
                     Child::Named(i) => i,
                     Child::Help => return Err(self.help_path(word.start)),
                     Child::Unknown => 0,
                 };
-                if child != 0 {
-                    self.node = child;
-                    argument_seen = false;
-                    flags = command.switches(self.node);
-                    result.depth += 1;
-                    path[result.depth] = self.node;
-                    result.levels[result.depth].override_self =
-                        result.levels[result.depth - 1].override_self || command.node(self.node).override_self;
-                    result.names[result.depth] = command.node(self.node).name;
-                    continue;
-                }
+                if child != 0 { continue; }
             }
             argument_seen = true;
             let spec = command.node(self.node);
@@ -257,14 +281,17 @@ impl<'a, const N: usize> Input<'a, N> {
                     j += 1;
                 }
             }
-            if options && word.end - word.start > 1 && self.bytes[word.start] == b'-'
+            if clustered || options && word.end - word.start > 1 && self.bytes[word.start] == b'-'
                 && !(i < spec.len && !spec.args[i].last &&
                     ((spec.args[i].negative && self.negative(&word))
                     || (spec.args[i].allow_hyphens && !self.known_switch(spec, &word, flags)))) {
-                if self.bytes[word.start + 1] == b'-' {
-                    if let Err(e) = self.long(spec, hits, &word, flags) { return Err(e); }
+                if !clustered && self.bytes[word.start + 1] == b'-' {
+                    if let Err(e) = self.long(spec, hits, &word, flags, &mut child) { return Err(e); }
                 } else {
-                    if let Err(e) = self.short(spec, hits, &word, flags) { return Err(e); }
+                    if let Err(e) = self.short(spec, hits, &word, flags, &mut child, &mut tail) { return Err(e); }
+                }
+                if conflict && child != 0 {
+                    return Err(spec.error(ErrorKind::ArgumentConflict, word.start, command.node(child).name));
                 }
             } else {
                 if i >= spec.len || (options && spec.args[i].last) {
@@ -288,7 +315,7 @@ impl<'a, const N: usize> Input<'a, N> {
                         break;
                     }
                     let kind = if conflict { ErrorKind::ArgumentConflict }
-                    else if options && command.has_children(self.node) {
+                    else if command.has_children(self.node) && (options || spec.len == 0) {
                         ErrorKind::InvalidSubcommand
                     } else { ErrorKind::UnknownArgument };
                     return Err(spec.error(kind, word.start, Text::read(self.bytes, word.start, word.end)));

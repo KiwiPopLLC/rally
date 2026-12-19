@@ -457,6 +457,21 @@ aliases in the command and its descendants. An exact name or alias
 takes priority. Prefixes do not affect `find_subcommand`. See the
 [nested examples](tests/nested.rt).
 
+### Subcommand flags
+
+A child with `short_flag(b'Q').long_flag(b"query")` accepts `-Q` and
+`--query` alongside its name. Use `short_flag_alias` and `long_flag_alias`
+or their `visible_` forms, up to four of each kind. Repeat the singular
+builders for multiple aliases. Read the primary flags with
+`get_short_flag` and `get_long_flag`. Short flags are single printable
+ASCII bytes. Long flags use the same label limits as options.
+`infer_subcommands(true)` also accepts unambiguous long flag prefixes.
+
+In `-Qcc` both occurrences of `-c` belong to the child. A parent option
+may precede a final command flag (`-aQ`). Use `-a -Qcc` when passing
+child options too. As in Clap, `--query=value` selects the command and
+ignores the suffix. Pass child arguments as separate words.
+
 ### Help and required arguments
 
 `Command::arg_required_else_help(true)` reports

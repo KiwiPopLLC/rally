@@ -753,6 +753,8 @@ impl ArgGroup {
 
 #[derive(Copy, Drop)]
 pub(crate) struct Spec {
+    flags: Arg,
+    short_visible: [bool; 4],
     aliases: [Text; 4],
     visible: [bool; 4],
     alias_count: usize,
@@ -788,6 +790,7 @@ pub(crate) struct Spec {
 impl Spec {
     fn new(name: Text) -> Spec {
         Spec {
+            flags: Arg::new(b"command"), short_visible: [false; 4],
             aliases: [Text::empty(); 4], visible: [false; 4], alias_count: 0, infer: false, infer_long: false,
             hidden: false, no_help: false, no_help_subcommand: false, no_version: false, propagate_version: false,
             help_if_empty: false, negate_requirements: false, args_conflict: false, precedence: false, external: false,
@@ -1120,6 +1123,37 @@ impl Command {
     pub fn is_infer_long_args_set(&self) -> bool { self.root.infer_long }
     pub fn infer_subcommands(mut self, yes: bool) -> Command { self.root.infer = yes; self }
     pub fn is_infer_subcommands_set(&self) -> bool { self.root.infer }
+    pub fn short_flag(mut self, flag: u8) -> Command {
+        self.root.flags = self.root.flags.short(flag);
+        self
+    }
+
+    pub fn long_flag<const N: usize>(mut self, name: &[u8; N]) -> Command {
+        self.root.flags = self.root.flags.long(name);
+        self
+    }
+
+    pub fn short_flag_alias(self, flag: u8) -> Command { self.add_short_flag(flag, false) }
+    pub fn visible_short_flag_alias(self, flag: u8) -> Command { self.add_short_flag(flag, true) }
+    fn add_short_flag(mut self, flag: u8, visible: bool) -> Command {
+        let n = self.root.flags.short_count;
+        if self.root.flags.has_short(flag) { return self; }
+        self.root.flags = self.root.flags.short_alias(flag);
+        if n < self.root.flags.short_count { self.root.short_visible[n] = visible; }
+        self
+    }
+
+    pub fn long_flag_alias<const N: usize>(self, flag: &[u8; N]) -> Command {
+        self.add_long_flag(Text::from(flag), false)
+    }
+    pub fn visible_long_flag_alias<const N: usize>(self, flag: &[u8; N]) -> Command {
+        self.add_long_flag(Text::from(flag), true)
+    }
+    fn add_long_flag(mut self, flag: Text, visible: bool) -> Command {
+        if !self.root.flags.has_long(&flag) { self.root.flags = self.root.flags.add_alias(flag, visible); }
+        self
+    }
+
     pub fn alias<const N: usize>(self, name: &[u8; N]) -> Command {
         self.add_command_alias(Text::from(name), false)
     }
@@ -1222,10 +1256,7 @@ impl Command {
         false
     }
 
-    pub(crate) fn find_child<const N: usize>(&self, parent: usize, bytes: &[u8; N], word: &Word, exact: bool)
-        -> Child {
-        if parent > self.len { return Child::Unknown; }
-        let name = Text::read(bytes, word.start, word.end);
+    fn infers_children(&self, parent: usize) -> bool {
         let mut ancestor = parent;
         let mut infer = self.root.infer;
         while ancestor > 0 {
@@ -1233,6 +1264,43 @@ impl Command {
             if spec.infer { infer = true; break; }
             ancestor = spec.parent;
         }
+        infer
+    }
+
+    pub(crate) fn short_child(&self, parent: usize, flag: u8) -> usize {
+        let mut i = 0usize;
+        while i < self.len {
+            let child = &self.children[i];
+            if child.parent == parent && child.flags.has_short(flag) { return i + 1; }
+            i += 1;
+        }
+        0
+    }
+
+    pub(crate) fn long_child(&self, parent: usize, flag: &Text) -> usize {
+        let infer = self.infers_children(parent);
+        let mut candidate = 0usize;
+        let mut ambiguous = false;
+        let mut i = 0usize;
+        while i < self.len {
+            let child = &self.children[i];
+            if child.parent == parent {
+                if child.flags.has_long(flag) { return i + 1; }
+                if infer && child.flags.long.len > 0 && child.flags.long_prefix(flag) {
+                    if candidate != 0 { ambiguous = true; }
+                    candidate = i + 1;
+                }
+            }
+            i += 1;
+        }
+        if ambiguous { 0 } else { candidate }
+    }
+
+    pub(crate) fn find_child<const N: usize>(&self, parent: usize, bytes: &[u8; N], word: &Word, exact: bool)
+        -> Child {
+        if parent > self.len { return Child::Unknown; }
+        let name = Text::read(bytes, word.start, word.end);
+        let infer = self.infers_children(parent);
         let help = self.switches(parent).help_subcommand;
         if help && name.is(b"help") { return Child::Help; }
         let mut candidate = Child::Unknown;
@@ -1261,6 +1329,22 @@ impl Command {
         while id <= self.len {
             let node = self.node(id);
             if let Err(e) = node.validate(self.switches(id)) { return Err(e); }
+            if id != 0 {
+                let parent = self.node(node.parent);
+                let builtins = self.switches(node.parent);
+                let f = &node.flags;
+                let invalid = parent.error(ErrorKind::InvalidDefinition, 0, node.name);
+                if !f.valid_arg()
+                    || (builtins.help && (f.has_short(b'h') || f.has_long(&Text::from(b"help"))))
+                    || (builtins.version && (f.has_short(b'V') || f.has_long(&Text::from(b"version")))) {
+                    return Err(invalid);
+                }
+                let mut k = 0usize;
+                while k < parent.len {
+                    if f.overlaps(&parent.args[k]) { return Err(invalid); }
+                    k += 1;
+                }
+            }
             if id != 0 && self.switches(node.parent).help_subcommand && node.named(&Text::from(b"help")) {
                 return Err(node.error(ErrorKind::InvalidDefinition, 0, node.name));
             }
@@ -1270,7 +1354,7 @@ impl Command {
             let mut j = 1usize;
             while j < id {
                 let other = self.node(j);
-                if other.parent == node.parent && node.overlaps_command(other) {
+                if other.parent == node.parent && (node.overlaps_command(other) || node.flags.overlaps(&other.flags)) {
                     return Err(self.node(node.parent).error(ErrorKind::InvalidDefinition, 0, node.name));
                 }
                 j += 1;
@@ -1370,7 +1454,16 @@ impl Command {
         while count > 0 {
             count -= 1;
             line.byte(if version { b'-' } else { b' ' });
-            self.node(chain[count]).name.write(&mut line);
+            let item = self.node(chain[count]);
+            let f = &item.flags;
+            if version || f.positional() { item.name.write(&mut line); }
+            else {
+                line.byte(b'{');
+                item.name.write(&mut line);
+                if f.long.len > 0 { line.text(b"|--"); f.long.write(&mut line); }
+                if f.short != 0 { line.text(b"|-"); line.byte(f.short); }
+                line.byte(b'}');
+            }
         }
         if topic {
             line.text(b" help [COMMAND]...\n\nArguments:\n  [COMMAND]...  Print help for the subcommand(s)\n");
@@ -1443,6 +1536,9 @@ impl Command {
                         if self.children[k].parent != id || self.children[k].hidden { k += 1; continue; }
                         line.text(b"  ");
                         self.children[k].name.write(&mut line);
+                        let f = &self.children[k].flags;
+                        if f.short != 0 { line.text(b", -"); line.byte(f.short); }
+                        if f.long.len > 0 { line.text(b", --"); f.long.write(&mut line); }
                         line.text(b"  ");
                         if self.children[k].about.len != 0 { self.children[k].about.write(&mut line); }
                         else { self.children[k].long_about.write(&mut line); }
@@ -1452,6 +1548,26 @@ impl Command {
                             if self.children[k].visible[alias] {
                                 if shown { line.text(b", "); } else { line.text(b" [aliases: "); }
                                 self.children[k].aliases[alias].write(&mut line);
+                                shown = true;
+                            }
+                            alias += 1;
+                        }
+                        alias = 0;
+                        while alias < f.short_count {
+                            if self.children[k].short_visible[alias] {
+                                if shown { line.text(b", "); } else { line.text(b" [aliases: "); }
+                                line.byte(b'-');
+                                line.byte(f.short_aliases[alias]);
+                                shown = true;
+                            }
+                            alias += 1;
+                        }
+                        alias = 0;
+                        while alias < f.alias_count {
+                            if f.visible[alias] {
+                                if shown { line.text(b", "); } else { line.text(b" [aliases: "); }
+                                line.text(b"--");
+                                f.aliases[alias].write(&mut line);
                                 shown = true;
                             }
                             alias += 1;
@@ -1516,6 +1632,8 @@ impl<'a> Arguments<'a> {
 }
 
 impl Command {
+    pub fn get_short_flag(&self) -> Result<u8, crate::parser::Missing> { self.root.flags.get_short() }
+    pub fn get_long_flag(&self) -> Result<&Text, crate::parser::Missing> { self.root.flags.get_long() }
     pub fn get_name(&self) -> &Text { &self.root.name }
     pub fn get_about(&self) -> Result<&Text, crate::parser::Missing> { present(&self.root.about) }
     pub fn get_long_about(&self) -> Result<&Text, crate::parser::Missing> { present(&self.root.long_about) }
@@ -1548,6 +1666,8 @@ impl<'a> Subcommands<'a> {
 }
 
 impl<'a> Subcommand<'a> {
+    pub fn get_short_flag(&self) -> Result<u8, crate::parser::Missing> { self.tree.node(self.id).flags.get_short() }
+    pub fn get_long_flag(&self) -> Result<&Text, crate::parser::Missing> { self.tree.node(self.id).flags.get_long() }
     pub fn get_name(&self) -> &'a Text { &self.tree.node(self.id).name }
     pub fn has_subcommands(&self) -> bool { self.tree.has_children(self.id) }
     pub fn get_subcommands(&self) -> Subcommands<'a> {
