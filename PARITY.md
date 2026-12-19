@@ -28,6 +28,12 @@ settings. The [width tests](tests/headings.rt) include Clap's
 [final word case](https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/tests/builder/help.rs#L1089)
 and a buffer that cannot hold the wrapped output.
 
+Compared 18,560 rendered help messages and 7,680 stdout messages with
+Clap using pseudoterminals and redirected descriptors. Cases included
+different dimensions for each stream, zero dimensions, `COLUMNS` parsing,
+caps and fixed overrides. See [process tests](tests/process.rt) and
+[writer failures](tests/output.rt).
+
 ## Remaining differences
 
 * Each command has room for eight arguments and 24 values. Check
@@ -37,8 +43,9 @@ and a buffer that cannot hold the wrapped output.
   The derive macros cover selected field and command attributes. Arbitrary
   Rust parser closures and custom value types require Rattle adapters.
 * Basic help uses a compact layout. Heading, display or width settings
-  select grouped help. Rally uses 100 columns for automatic width and
-  does not query the terminal. Unicode width, color, usage inference and
+  select grouped help. Automatic wrapping requires `max_term_width`.
+  The writer methods have an 8,192-byte rendering limit.
+  Unicode width, color, usage inference and
   diagnostic suggestions can differ. Test the rendered output when it
   forms part of a command's public interface.
 

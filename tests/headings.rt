@@ -95,7 +95,8 @@ fn wrapping() -> u8 {
 
     fn desc() -> Command { Command::new(b"test").disable_help_flag(true)
         .help_template(b"{about}").about(b"One two three{n}  four five six") }
-    if !check(&desc().max_term_width(9), b"One two\nthree\n  four\n  five\n  six\n") { return 207; }
+    // This cap is below any usable terminal size.
+    if !check(&desc().max_term_width(1), b"One\ntwo\nthree\n  four\n  five\n  six\n") { return 207; }
     if !check(&desc().max_term_width(9).term_width(0), b"One two three\n  four five six\n") { return 208; }
     if !check(&desc().term_width(1), b"One\ntwo\nthree\n  four\n  five\n  six\n") { return 209; }
     0

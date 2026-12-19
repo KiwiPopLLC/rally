@@ -214,32 +214,50 @@ impl Command {
         self
     }
 
-    /// Limit the deterministic 100-column fallback when no fixed width is set.
+    /// Wrap to the terminal width, capped at width unless it is zero.
     pub fn max_term_width(mut self, width: usize) -> Self {
         self.root.help.max_term = width;
         self.root.help.capped = true;
         self
     }
 
-    // Parent settings propagate independently, as in Clap. A zero result
-    // keeps the original compact renderer when neither setting was supplied.
-    fn terminal(&self, mut id: usize) -> usize {
+    // Parent settings propagate independently. Keep layout selection
+    // free of I/O so only the renderer needs to sample the terminal.
+    fn widths(&self, mut id: usize) -> (usize, usize) {
         let mut fixed = 0usize;
         let mut cap = 0usize;
         loop {
             let node = self.node(id);
             let h = &node.help;
             if h.fixed { fixed = if h.term == 0 { 18446744073709551615 } else { h.term }; }
-            if h.capped { cap = if h.max_term == 0 || h.max_term > 100 { 100 } else { h.max_term }; }
+            if h.capped { cap = if h.max_term == 0 { 18446744073709551615 } else { h.max_term }; }
             if id == 0 { break; }
             id = node.parent;
         }
-        if fixed != 0 { fixed } else { cap }
+        (fixed, cap)
+    }
+
+    fn terminal(&self, id: usize) -> usize {
+        let (fixed, cap) = self.widths(id);
+        if fixed != 0 || cap == 0 { return fixed; }
+        // Match terminal_size's stdout, stderr, stdin order. A zero
+        // dimension means that this terminal has no usable size yet.
+        let fds = [1u32, 2, 0];
+        let mut i = 0usize;
+        while i < 3 {
+            if let Ok((cols, rows)) = core::process::terminal_size(fds[i]) {
+                if cols != 0 && rows != 0 { return if cols < cap { cols } else { cap }; }
+            }
+            i += 1;
+        }
+        let columns = env_columns();
+        if cap < columns { cap } else { columns }
     }
 
     pub(super) fn grouped_help(&self, id: usize) -> bool {
         let spec = self.node(id);
-        if self.terminal(id) != 0 || spec.help.ordered || spec.help.commands_heading.len > 0 || spec.help.command_name.len > 0 { return true; }
+        let (fixed, cap) = self.widths(id);
+        if fixed != 0 || cap != 0 || spec.help.ordered || spec.help.commands_heading.len > 0 || spec.help.command_name.len > 0 { return true; }
         let mut i = 0usize;
         while i < spec.len {
             if spec.args[i].heading.len > 0 { return true; }
@@ -296,7 +314,7 @@ impl Command {
             else if tag.is(b"usage-heading") { line.text(b"Usage:"); }
             else if tag.is(b"usage") { self.synopsis(id, &mut line); }
             else if tag.is(b"all-args") || tag.is(b"subcommands") || tag.is(b"options") || tag.is(b"positionals") {
-                self.sections(id, &tag, long, &mut line);
+                self.sections(id, &tag, long, terminal, &mut line);
             } else {
                 let mut j = start;
                 while j < i { line.byte(h.template[j]); j += 1; }
@@ -485,10 +503,9 @@ impl Command {
         wrapped(line, &text.buf, text.len, terminal, if next_line { 10 } else { width + 4 });
     }
 
-    fn sections<const N: usize>(&self, id: usize, tag: &Text, long: bool, line: &mut Line<N>) {
+    fn sections<const N: usize>(&self, id: usize, tag: &Text, long: bool, terminal: usize, line: &mut Line<N>) {
         let spec = self.node(id);
         let flags = self.switches(id);
-        let terminal = self.terminal(id);
         let all = tag.is(b"all-args");
         let mut previous = false;
         if (all || tag.is(b"subcommands")) && self.visible_children(id) {
@@ -681,4 +698,35 @@ impl SortKey {
         }
         self.name.len < other.name.len
     }
+}
+
+// Clap with wrap_help falls back to COLUMNS parsed as a usize. Read the
+// loader block directly so unrelated long variables need no temporary copy.
+fn env_columns() -> usize {
+    let vars = core::process::variables();
+    let key = b"COLUMNS=";
+    let mut at = 0usize;
+    while at < vars.len() {
+        let mut k = 0usize;
+        while k < 8 && vars.byte(at) == key[k] { at += 1; k += 1; }
+        if k == 8 {
+            if vars.byte(at) == b'+' { at += 1; }
+            if vars.byte(at) == 0 { return 100; }
+            let mut width = 0usize;
+            while vars.byte(at) != 0 {
+                let b = vars.byte(at);
+                if b < b'0' || b > b'9' { return 100; }
+                let digit = (b - b'0') as usize;
+                if width > (18446744073709551615usize - digit) / 10 { return 100; }
+                width = width * 10 + digit;
+                at += 1;
+            }
+            // At zero columns every word is on its own line. Reserve
+            // the renderer's zero sentinel for the compact layout.
+            return if width == 0 { 1 } else { width };
+        }
+        while at < vars.len() && vars.byte(at) != 0 { at += 1; }
+        if at < vars.len() { at += 1; }
+    }
+    100
 }

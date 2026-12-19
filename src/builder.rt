@@ -1,6 +1,8 @@
 //! Inline command definitions. A builder can be reused for many invocations.
 use crate::error::{Error, ErrorKind};
 use crate::{Line, Word};
+mod output;
+pub use output::{HelpWriter, OutputError};
 mod template;
 mod aliases;
 pub use aliases::Aliases;

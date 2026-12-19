@@ -363,6 +363,13 @@ argument is a separate argument of length zero.
 | Unset | One 17,000-byte argument | 14 |
 | 5,000 zero digits | `file` | 15 |
 
+For output tests keep the same label and debug settings, set `RALLY_PORT`
+to `8080` and redirect all three standard streams away from terminals.
+Run with one positional argument. With `COLUMNS=9` use `narrow`, with
+`COLUMNS=0` use `tiny`, and with `COLUMNS=bad` use `wide`. Each exits
+zero. With `print`, expect the two lines `Brief` and `More detail`.
+Closing stdout before the print test yields exit 29.
+
 Arguments accept up to six long aliases and six short aliases. Use
 `alias`, `visible_alias`, `short_alias` and `visible_short_alias` on `Arg`.
 Their plural forms accept a borrowed array of `Text` for long names or
@@ -765,10 +772,15 @@ Styled output and full usage inference remain limited. See the
 
 Use `Command::term_width(40)` to wrap help at 40 columns. A fixed width
 takes precedence over `max_term_width`, even when set to zero to disable
-wrapping. With only `max_term_width(n)`, Rally limits a deterministic
-100-column default to `n` columns. A zero maximum leaves that default
-uncapped. Both settings propagate to subcommands. Parent settings take
-precedence independently for each setting.
+wrapping. Use `max_term_width(0)` for automatic wrapping, or set a
+positive maximum to cap the detected width. Rally samples the terminal
+once per render. It checks stdout, stderr and stdin in order, skipping
+terminals with zero rows or columns. If all three checks fail, Rally
+reads the initial `COLUMNS` environment variable. An absent or invalid
+value selects 100 columns. A value of zero puts each word on its own line.
+Both width settings propagate to subcommands. Parent settings take
+precedence independently for each setting. Without either width setting
+Rally keeps its existing layout and skips terminal detection.
 
 ```rattle
 let app = Command::new(b"jobs").term_width(32)
@@ -785,3 +797,20 @@ Usage lines and labels can exceed the configured width. Label alignment
 counts bytes and word wrapping counts UTF-8 code points. Wide glyphs,
 combining marks and terminal control sequences can differ from Clap.
 See the [width and inheritance tests](tests/headings.rt).
+
+### Print help or write to a sink
+
+Call `Command::print_help()` or `print_long_help()` to print to stdout.
+Both are synchronous and leave exit handling to the caller. To capture
+the bytes, pass a mutable `builder::HelpWriter` to `write_help` or
+`write_long_help`. Its `write(data, start, len)` returns the number of
+bytes consumed from the requested range. A successful write sequence
+ends with one `flush()`.
+
+These methods render into 8,192 bytes before writing. A rendering error
+returns `builder::OutputError::Render` and leaves the sink untouched.
+Use `render_help` with your own buffer for larger output. Interrupted
+writes retry and partial writes resume at the next byte. Zero progress
+and excessive byte counts return `WriteZero` and `InvalidCount`.
+Other write and flush failures return `Io` with the signed error code.
+The sink may already contain a prefix. See [writer tests](tests/output.rt).

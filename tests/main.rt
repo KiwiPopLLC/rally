@@ -1,3 +1,4 @@
+mod output;
 mod headings;
 mod aliases;
 mod defaults;
@@ -87,6 +88,7 @@ fn renamed() -> u8 {
 }
 
 fn main() -> u8 {
+    let result = output::run(); if result != 0 { return result; }
     let aliases_rc = aliases::run(); if aliases_rc != 0 { return aliases_rc; }
     let d = defaults::run(); if d != 0 { return d; }
     let opt = optional::run(); if opt != 0 { return opt; }
