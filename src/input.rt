@@ -1,6 +1,6 @@
 //! Both front ends preserve byte offsets into the original input. NUL mode
 //! accepts argv entries containing spaces, including empty values.
-use crate::builder::{Arg, Command, LongMatch, Spec, Switches, Text};
+use crate::builder::{Arg, Child, Command, LongMatch, Spec, Switches, Text};
 use crate::error::{Error, ErrorKind};
 use crate::parser::{ArgMatches, Matches, ValueSource};
 use crate::{Word, next, matches};
@@ -49,7 +49,32 @@ impl<'a, const N: usize> Input<'a, N> {
     }
 
     fn starts_child(&self, spec: &Spec, word: &Word) -> bool {
-        spec.precedence && !spec.args_conflict && self.command.find_child(self.node, self.bytes, word) != 0
+        if !spec.precedence || spec.args_conflict { return false; }
+        match self.command.find_child(self.node, self.bytes, word, false) {
+            Child::Unknown => false, _ => true,
+        }
+    }
+
+    // The generated help command consumes a path of exact names or
+    // aliases without interpreting flags or checking required values.
+    fn help_path(&mut self, offset: usize) -> Error {
+        let mut id = self.node;
+        let mut topic = false;
+        while self.cursor < self.len {
+            let word = self.word();
+            if word.start == self.len { break; }
+            let child = if topic { Child::Unknown }
+                else { self.command.find_child(id, self.bytes, &word, true) };
+            match child {
+                Child::Named(i) => id = i,
+                Child::Help => topic = true,
+                Child::Unknown => return self.command.node(id).error(ErrorKind::InvalidSubcommand,
+                    word.start, Text::read(self.bytes, word.start, word.end)),
+            }
+        }
+        let mut e = self.command.node(id).display(ErrorKind::DisplayHelp, offset, Text::empty(), true);
+        e.topic = topic;
+        e
     }
 
     fn boundary(&self, arg: &Arg, word: &Word) -> bool {
@@ -142,17 +167,17 @@ impl<'a, const N: usize> Input<'a, N> {
             LongMatch::Unknown => return Err(spec.error(ErrorKind::UnknownArgument, token.start, name)),
             LongMatch::Help => {
                 if end != token.end { return Err(spec.error(ErrorKind::TooManyValues, end, name)); }
-                return Err(spec.error(ErrorKind::DisplayHelp, token.start, Text::empty()));
+                return Err(spec.display(ErrorKind::DisplayHelp, token.start, Text::empty(), true));
             }
             LongMatch::Version => {
                 if end != token.end { return Err(spec.error(ErrorKind::TooManyValues, end, name)); }
-                return Err(spec.error(ErrorKind::DisplayVersion, token.start, Text::empty()));
+                return Err(spec.display(ErrorKind::DisplayVersion, token.start, Text::empty(), true));
             }
         };
         let arg = &spec.args[index];
         if arg.action.takes_values() { return self.value(spec, arg, hits, token, end); }
         if end != token.end { return Err(spec.error(ErrorKind::TooManyValues, end, arg.id)); }
-        hits.flag(spec, arg, token.start)
+        hits.flag(spec, arg, token.start, true)
     }
 
     fn short(&mut self, spec: &Spec, hits: &mut Matches, token: &Word, flags: Switches) -> Result<(), Error> {
@@ -168,7 +193,7 @@ impl<'a, const N: usize> Input<'a, N> {
             }
             let arg = &spec.args[i];
             if arg.action.takes_values() { return self.value(spec, arg, hits, token, j + 1); }
-            if let Err(e) = hits.flag(spec, arg, j) { return Err(e); }
+            if let Err(e) = hits.flag(spec, arg, j, false) { return Err(e); }
             j += 1;
         }
         Ok(())
@@ -196,7 +221,11 @@ impl<'a, const N: usize> Input<'a, N> {
             if options && matches(self.bytes, &word, b"--") { options = false; continue; }
             let conflict = argument_seen && command.node(self.node).args_conflict;
             if options && !conflict {
-                let child = command.find_child(self.node, self.bytes, &word);
+                let child = match command.find_child(self.node, self.bytes, &word, false) {
+                    Child::Named(i) => i,
+                    Child::Help => return Err(self.help_path(word.start)),
+                    Child::Unknown => 0,
+                };
                 if child != 0 {
                     self.node = child;
                     argument_seen = false;

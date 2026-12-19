@@ -17,8 +17,18 @@ pub struct Error {
     pub offset: usize,
     pub argument: Text,
     pub command: Text,
+    pub command_index: usize,
+    pub long: bool,
+    pub(crate) topic: bool,
 }
 
 impl Error {
+    pub fn new(kind: ErrorKind, offset: usize, argument: Text, command: Text) -> Error {
+        Error { kind, offset, argument, command, command_index: 0, long: false, topic: false }
+    }
+    pub fn use_stderr(&self) -> bool {
+        match self.kind { ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => false, _ => true }
+    }
+    pub fn exit_code(&self) -> i32 { if self.use_stderr() { 2 } else { 0 } }
     pub fn kind(&self) -> ErrorKind { self.kind }
 }

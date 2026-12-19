@@ -36,7 +36,8 @@ Parsing and rendering borrow the definition. Matches own their values.
   value to the last one, or pass `--name=value`. Use `allow_hyphen_values`
   to accept a separate option value starting with a dash. Unnamed
   positionals follow declaration order. Use `--` to end option processing.
-- Actions include `Set`, `SetTrue`, `SetFalse`, `Count` and `Append`.
+- Actions include `Set`, `SetTrue`, `SetFalse`, `Count`, `Append`, `Help`,
+  `HelpShort`, `HelpLong` and `Version`.
   Set and Append values support `value_delimiter`. Values support byte
   text, booleans (`0`, `1`, `true`, `false`), inclusive decimal `u32`
   ranges and exact choices via `ValueParser::one_of(b"text,json")`.
@@ -72,6 +73,55 @@ or text value holds 48 bytes. A single argument can have one conflict
 and one unconditional dependency, plus four conditional rules. Over-limit definitions fail validation. The builder
 has no shell expansion, completion scripts or unbounded nesting. The
 [builder tests](tests/builder.rt) cover both input modes and the limits.
+
+## Help and version output
+
+Use `Command::about` and `Arg::help` for summaries. Set `long_about`
+and `long_help` for additional detail. The short flag `-h` selects the
+summary and `--help` selects the detailed view. Use `hide_short_help`
+or `hide_long_help` to omit an argument from just one view. The argument
+still parses. For custom flags, `ArgAction::Help` follows the spelling,
+while `HelpShort` and `HelpLong` force a view.
+
+```rattle
+let cmd = rally::builder::Command::new(b"tool")
+    .about(b"Manage files").long_about(b"Manage files in the working directory")
+    .version(b"1").long_version(b"1.2 release").propagate_version(true)
+    .subcommand(rally::builder::Command::new(b"list").alias(b"ls"));
+let mut out = [0u8; 512];
+if let Err(e) = cmd.try_get_matches_from(b"tool ls --version") {
+    // The first n bytes contain "tool-list 1.2 release" and a newline.
+    let n = match cmd.render_display(&e, &mut out) { Ok(n) => n, Err(_) => return 1 };
+}
+```
+
+`ArgAction::Version` uses the same selection as `-V` and `--version`.
+Either version string can serve as a fallback. With `propagate_version`,
+children inherit the two version strings independently. Explicit versions
+win on each child. Configuring propagation or a version action without
+a version is an invalid definition.
+
+With subcommands, `tool help` and `tool help list` select detailed help.
+The generated command takes no slot in the eight-child limit. Its path
+accepts exact names and aliases. Disable it with
+`disable_help_subcommand(true)` before defining your own `help` command.
+This setting is inherited separately from `disable_help_flag`.
+
+Pass a display outcome to `render_display` on the same command tree.
+The stored command index distinguishes same-named children under
+different parents. The renderer leaves undersized buffers unchanged
+and returns unrelated errors unchanged. Use `error::Error::new` to
+construct an error, and `..` when matching its fields. Explicit requests
+report `exit_code() == 0` and `use_stderr() == false`. Missing-input help
+and other failures report 2 and true. Rally never exits the process.
+
+For direct output, use `render_help`, `render_long_help`,
+`render_version` or `render_long_version`. The
+[display tests](tests/display.rt) check mode selection and version bytes
+against [Clap](https://github.com/clap-rs/clap/blob/master/clap_builder/src/parser/parser.rs).
+Help uses Rally's compact layout, explicit optional arguments in usage,
+and 48-byte definition strings. Clap's wrapping, colors, templates and
+column alignment are still unsupported.
 
 ## Nested commands
 

@@ -331,7 +331,14 @@ impl Matches {
         false
     }
 
-    pub(crate) fn flag(&mut self, spec: &Spec, arg: &Arg, offset: usize) -> Result<(), Error> {
+    pub(crate) fn flag(&mut self, spec: &Spec, arg: &Arg, offset: usize, long: bool) -> Result<(), Error> {
+        match arg.action {
+            ArgAction::Help => return Err(spec.display(ErrorKind::DisplayHelp, offset, arg.id, long)),
+            ArgAction::HelpShort => return Err(spec.display(ErrorKind::DisplayHelp, offset, arg.id, false)),
+            ArgAction::HelpLong => return Err(spec.display(ErrorKind::DisplayHelp, offset, arg.id, true)),
+            ArgAction::Version => return Err(spec.display(ErrorKind::DisplayVersion, offset, arg.id, long)),
+            _ => {},
+        }
         self.resolve_overrides(spec, arg);
         if let Ok(i) = self.find(&arg.id) {
             if let ArgAction::Count = arg.action {

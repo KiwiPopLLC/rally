@@ -133,7 +133,7 @@ impl Text {
 }
 
 #[derive(Copy, Drop)]
-pub enum ArgAction { Set, SetTrue, SetFalse, Append, Count }
+pub enum ArgAction { Set, SetTrue, SetFalse, Append, Count, Help, HelpShort, HelpLong, Version }
 
 impl ArgAction {
     pub fn takes_values(&self) -> bool {
@@ -229,6 +229,9 @@ pub struct Arg {
     pub(crate) equals: bool,
     value_name: Text,
     help: Text,
+    long_help: Text,
+    hide_short: bool,
+    hide_long: bool,
     valid: bool,
 }
 
@@ -244,7 +247,7 @@ impl Arg {
             conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
             condition_count: 0,
             dependency: [Text::empty(); 4], env: Text::empty(), default: Text::empty(), has_default: false,
-            min_words: 1, max_words: 1, delimiter: 0, hidden: false, hide_default: false, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), valid: true,
+            min_words: 1, max_words: 1, delimiter: 0, hidden: false, hide_default: false, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), long_help: Text::empty(), hide_short: false, hide_long: false, valid: true,
         }
     }
 
@@ -421,6 +424,19 @@ impl Arg {
         self
     }
 
+    pub fn long_help<const N: usize>(mut self, message: &[u8; N]) -> Arg {
+        self.long_help = Text::from(message);
+        self
+    }
+    pub fn hide_short_help(mut self, yes: bool) -> Arg { self.hide_short = yes; self }
+    pub fn hide_long_help(mut self, yes: bool) -> Arg { self.hide_long = yes; self }
+    pub fn is_hide_short_help_set(&self) -> bool { self.hide_short }
+    pub fn is_hide_long_help_set(&self) -> bool { self.hide_long }
+
+    fn hidden_for(&self, long: bool) -> bool {
+        self.hidden || (long && self.hide_long) || (!long && self.hide_short)
+    }
+
     pub fn help<const N: usize>(mut self, message: &[u8; N]) -> Arg {
         self.help = Text::from(message);
         self
@@ -592,7 +608,7 @@ impl Arg {
         if self.trailing && (self.last || (self.max_words == 1 && !self.appends())) { return false; }
         if self.shared && (self.required || self.positional()) { return false; }
         if !self.valid || !self.id.label() || !self.value_name.label()
-            || !self.default.valid || !self.help.valid { return false; }
+            || !self.default.valid || !self.help.valid || !self.long_help.valid { return false; }
         if self.min_words == 0 || self.min_words > self.max_words || self.max_words > 24 { return false; }
         if self.max_words > 1 && !self.action.takes_values() { return false; }
         if self.min_words > 1 && self.equals { return false; }
@@ -627,7 +643,7 @@ impl Arg {
         true
     }
 
-    fn write<const N: usize>(&self, out: &mut Line<N>, full: bool) {
+    fn write<const N: usize>(&self, out: &mut Line<N>, full: bool, long: bool) {
         if self.short != 0 && (full || self.long.len == 0) {
             out.byte(b'-');
             out.byte(self.short);
@@ -652,7 +668,10 @@ impl Arg {
         if let ArgAction::Append = self.action { if self.min_words == self.max_words { out.text(b"..."); } }
         if let ArgAction::Count = self.action { out.text(b"..."); }
         if full {
-            if self.help.len != 0 { out.text(b"  "); self.help.write(out); }
+            let message = if self.long_help.len > 0 && (long || self.help.len == 0) {
+                &self.long_help
+            } else { &self.help };
+            if message.len != 0 { out.text(b"  "); message.write(out); }
             let mut i = 0usize;
             let mut shown = false;
             while i < self.alias_count {
@@ -741,7 +760,9 @@ pub(crate) struct Spec {
     infer_long: bool,
     hidden: bool,
     no_help: bool,
+    no_help_subcommand: bool,
     no_version: bool,
+    propagate_version: bool,
     pub(crate) help_if_empty: bool,
     pub(crate) negate_requirements: bool,
     pub(crate) args_conflict: bool,
@@ -756,6 +777,9 @@ pub(crate) struct Spec {
     pub(crate) name: Text,
     pub(crate) version: Text,
     about: Text,
+    long_about: Text,
+    long_version: Text,
+    index: usize,
     pub(crate) args: [Arg; 8],
     pub(crate) len: usize,
     valid: bool,
@@ -765,16 +789,23 @@ impl Spec {
     fn new(name: Text) -> Spec {
         Spec {
             aliases: [Text::empty(); 4], visible: [false; 4], alias_count: 0, infer: false, infer_long: false,
-            hidden: false, no_help: false, no_version: false,
+            hidden: false, no_help: false, no_help_subcommand: false, no_version: false, propagate_version: false,
             help_if_empty: false, negate_requirements: false, args_conflict: false, precedence: false, external: false,
             override_self: false, parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
+            long_about: Text::empty(), long_version: Text::empty(), index: 0,
             groups: [ArgGroup::new(b""); 4], group_count: 0,
             args: [Arg::new(b""); 8], len: 0, valid: true,
         }
     }
 
     pub(crate) fn error(&self, kind: ErrorKind, offset: usize, argument: Text) -> Error {
-        Error { kind, argument, offset, command: self.name }
+        Error { kind, argument, offset, command: self.name, command_index: self.index, long: false, topic: false }
+    }
+
+    pub(crate) fn display(&self, kind: ErrorKind, offset: usize, id: Text, long: bool) -> Error {
+        let mut e = self.error(kind, offset, id);
+        e.long = long;
+        e
     }
 
     fn named(&self, name: &Text) -> bool {
@@ -864,7 +895,8 @@ impl Spec {
             }
             alias += 1;
         }
-        if !self.valid || !self.name.label() || !self.version.valid || !self.about.valid {
+        if (self.propagate_version && !flags.has_version) || !self.valid || !self.name.label() || !self.version.valid || !self.about.valid
+            || !self.long_about.valid || !self.long_version.valid {
             return Err(self.error(ErrorKind::InvalidDefinition, 0, self.name));
         }
         let mut i = 0usize;
@@ -893,6 +925,7 @@ impl Spec {
         while i < self.len {
             let arg = &self.args[i];
             let invalid = self.error(ErrorKind::InvalidDefinition, 0, arg.id);
+            if let ArgAction::Version = arg.action { if !flags.has_version { return Err(invalid); } }
             if !arg.valid_arg() || (arg.has_default && arg.required) { return Err(invalid); }
             if arg.has_default {
                 if let Err(e) = crate::parser::validate_default(self, arg) { return Err(e); }
@@ -945,6 +978,9 @@ impl Spec {
         Ok(())
     }
 }
+
+#[derive(Copy, Drop)]
+enum Output { Usage, Help, Version, HelpCommand }
 
 #[derive(Drop)]
 pub struct Command {
@@ -1007,6 +1043,15 @@ impl Command {
         self
     }
 
+    pub fn long_about<const N: usize>(mut self, message: &[u8; N]) -> Command {
+        self.root.long_about = Text::from(message);
+        self
+    }
+    pub fn long_version<const N: usize>(mut self, version: &[u8; N]) -> Command {
+        self.root.long_version = Text::from(version);
+        self
+    }
+
     pub fn about<const N: usize>(mut self, about: &[u8; N]) -> Command {
         self.root.about = Text::from(about);
         self
@@ -1019,17 +1064,50 @@ impl Command {
 
     pub fn hide(mut self, yes: bool) -> Command { self.root.hidden = yes; self }
     pub fn is_hide_set(&self) -> bool { self.root.hidden }
+    pub fn disable_help_subcommand(mut self, yes: bool) -> Command {
+        self.root.no_help_subcommand = yes;
+        self
+    }
+    pub fn is_disable_help_subcommand_set(&self) -> bool { self.root.no_help_subcommand }
     pub fn disable_help_flag(mut self, yes: bool) -> Command { self.root.no_help = yes; self }
     pub fn is_disable_help_flag_set(&self) -> bool { self.root.no_help }
+    pub fn propagate_version(mut self, yes: bool) -> Command { self.root.propagate_version = yes; self }
+    pub fn is_propagate_version_set(&self) -> bool { self.root.propagate_version }
     pub fn disable_version_flag(mut self, yes: bool) -> Command { self.root.no_version = yes; self }
     pub fn is_disable_version_flag_set(&self) -> bool { self.root.no_version }
+
+    // Propagation applies from the first enabling ancestor downwards.
+    // An explicit override replaces just one of the two version strings.
+    fn versions(&self, id: usize) -> (Text, Text) {
+        let mut first = id;
+        let mut cursor = id;
+        while cursor != 0 {
+            cursor = self.node(cursor).parent;
+            if self.node(cursor).propagate_version { first = cursor; }
+        }
+        let mut short = self.node(id).version;
+        let mut long = self.node(id).long_version;
+        cursor = id;
+        while cursor != first && (short.len == 0 || long.len == 0) {
+            cursor = self.node(cursor).parent;
+            if short.len == 0 { short = self.node(cursor).version; }
+            if long.len == 0 { long = self.node(cursor).long_version; }
+        }
+        (short, long)
+    }
 
     // Resolve inherited switches at use time so builder call order cannot
     // change how a child validates, renders or parses its own arguments.
     pub(crate) fn switches(&self, mut id: usize) -> Switches {
-        let mut flags = Switches { help: true, version: self.node(id).version.len != 0, infer: false };
+        let versions = self.versions(id);
+        let has_version = versions.0.len != 0 || versions.1.len != 0;
+        let mut flags = Switches {
+            help: true, help_subcommand: self.has_children(id), infer: false,
+            version: has_version, has_version,
+        };
         loop {
             let spec = self.node(id);
+            flags.help_subcommand = flags.help_subcommand && !spec.no_help_subcommand;
             flags.help = flags.help && !spec.no_help;
             flags.version = flags.version && !spec.no_version;
             flags.infer = flags.infer || spec.infer_long;
@@ -1069,11 +1147,13 @@ impl Command {
         // A parent always occurs before any of its descendants.
         let offset = self.len + 1;
         self.children[self.len] = child.root;
+        self.children[self.len].index = offset;
         self.len += 1;
         let mut i = 0usize;
         while i < child.len {
             let mut node = child.children[i];
             node.parent += offset;
+            node.index += offset;
             self.children[self.len] = node;
             self.len += 1;
             i += 1;
@@ -1142,9 +1222,9 @@ impl Command {
         false
     }
 
-    pub(crate) fn find_child<const N: usize>(&self, parent: usize, bytes: &[u8; N], word: &Word)
-        -> usize {
-        if parent > self.len { return 0; }
+    pub(crate) fn find_child<const N: usize>(&self, parent: usize, bytes: &[u8; N], word: &Word, exact: bool)
+        -> Child {
+        if parent > self.len { return Child::Unknown; }
         let name = Text::read(bytes, word.start, word.end);
         let mut ancestor = parent;
         let mut infer = self.root.infer;
@@ -1153,21 +1233,27 @@ impl Command {
             if spec.infer { infer = true; break; }
             ancestor = spec.parent;
         }
-        let mut candidate = 0usize;
+        let help = self.switches(parent).help_subcommand;
+        if help && name.is(b"help") { return Child::Help; }
+        let mut candidate = Child::Unknown;
+        if !exact && infer && help && name.len > 0 && name.len < 4
+            && name.matches(b"help", &Word { start: 0, end: name.len }) {
+            candidate = Child::Help;
+        }
         let mut ambiguous = false;
         let mut i = 0usize;
         while i < self.len {
             let child = &self.children[i];
             if child.parent == parent {
-                if child.named(&name) { return i + 1; }
-                if infer && child.prefix(&name) {
-                    if candidate != 0 { ambiguous = true; }
-                    candidate = i + 1;
+                if child.named(&name) { return Child::Named(i + 1); }
+                if !exact && infer && child.prefix(&name) {
+                    match candidate { Child::Unknown => {}, _ => ambiguous = true }
+                    candidate = Child::Named(i + 1);
                 }
             }
             i += 1;
         }
-        if ambiguous { 0 } else { candidate }
+        if ambiguous { Child::Unknown } else { candidate }
     }
 
     pub fn validate(&self) -> Result<(), Error> {
@@ -1175,6 +1261,9 @@ impl Command {
         while id <= self.len {
             let node = self.node(id);
             if let Err(e) = node.validate(self.switches(id)) { return Err(e); }
+            if id != 0 && self.switches(node.parent).help_subcommand && node.named(&Text::from(b"help")) {
+                return Err(node.error(ErrorKind::InvalidDefinition, 0, node.name));
+            }
             if node.required && !node.external && !self.has_children(id) {
                 return Err(node.error(ErrorKind::InvalidDefinition, 0, node.name));
             }
@@ -1191,16 +1280,40 @@ impl Command {
         Ok(())
     }
 
+    pub fn render_long_help<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
+        self.render(0, out, Output::Help, true)
+    }
+
+    pub fn render_long_version<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
+        self.render(0, out, Output::Version, true)
+    }
+
+    /// Render an outcome from this command tree, including nested aliases.
+    /// Other parse errors are returned unchanged.
+    pub fn render_display<const N: usize>(&self, error: &Error, out: &mut [u8; N]) -> Result<usize, Error> {
+        let output = match error.kind {
+            ErrorKind::DisplayHelp => if error.topic { Output::HelpCommand } else { Output::Help },
+            ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => Output::Help,
+            ErrorKind::DisplayVersion => Output::Version,
+            _ => return Err(*error),
+        };
+        let id = error.command_index;
+        if id > self.len || !self.node(id).name.same(&error.command) {
+            return Err(self.root.error(ErrorKind::InvalidSubcommand, error.offset, error.command));
+        }
+        self.render(id, out, output, error.long)
+    }
+
     pub fn render_help<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
-        self.render(0, out, true, false)
+        self.render(0, out, Output::Help, false)
     }
 
     pub fn render_usage<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
-        self.render(0, out, false, false)
+        self.render(0, out, Output::Usage, false)
     }
 
     pub fn render_version<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
-        self.render(0, out, false, true)
+        self.render(0, out, Output::Version, false)
     }
 
     pub fn render_subcommand_help<const N: usize, const M: usize>(
@@ -1211,22 +1324,24 @@ impl Command {
         while pos < M {
             let word = crate::next(name, M, pos);
             if word.start == M { break; }
-            let child = self.find_child(id, name, &word);
-            if child == 0 {
-                return Err(self.node(id).error(ErrorKind::InvalidSubcommand, word.start,
-                    Text::read(name, word.start, word.end)));
-            }
-            id = child;
+            id = match self.find_child(id, name, &word, false) {
+                Child::Named(i) => i,
+                _ => return Err(self.node(id).error(ErrorKind::InvalidSubcommand, word.start,
+                    Text::read(name, word.start, word.end))),
+            };
             pos = word.end;
         }
         if id == 0 { return Err(self.root.error(ErrorKind::InvalidSubcommand, 0, Text::from(name))); }
-        self.render(id, out, true, false)
+        self.render(id, out, Output::Help, false)
     }
 
     fn render<const N: usize>(
-        &self, id: usize, out: &mut [u8; N], full: bool, version: bool
+        &self, id: usize, out: &mut [u8; N], output: Output, long: bool
     ) -> Result<usize, Error> {
         if let Err(e) = self.validate() { return Err(e); }
+        let full = match output { Output::Help => true, _ => false };
+        let version = match output { Output::Version => true, _ => false };
+        let topic = match output { Output::HelpCommand => true, _ => false };
         let spec = self.node(id);
         let flags = self.switches(id);
         let mut visible = false;
@@ -1236,38 +1351,49 @@ impl Command {
             child += 1;
         }
         let mut line = Line { buf: [0u8; N], len: 0, full: false };
-        if version {
-            spec.name.write(&mut line);
-            if spec.version.len != 0 { line.byte(b' '); spec.version.write(&mut line); }
+        if topic {
+            line.text(b"Print this message or the help of the given subcommand(s)\n\nUsage: ");
+        } else if !version {
+            let description = if long && spec.long_about.len > 0 { &spec.long_about } else { &spec.about };
+            if full && description.len > 0 { description.write(&mut line); line.byte(b'\n'); }
+            line.text(b"Usage: ");
+        }
+        let mut chain = [0usize; 8];
+        let mut count = 0usize;
+        let mut current = id;
+        while current != 0 {
+            chain[count] = current;
+            count += 1;
+            current = self.node(current).parent;
+        }
+        self.root.name.write(&mut line);
+        while count > 0 {
+            count -= 1;
+            line.byte(if version { b'-' } else { b' ' });
+            self.node(chain[count]).name.write(&mut line);
+        }
+        if topic {
+            line.text(b" help [COMMAND]...\n\nArguments:\n  [COMMAND]...  Print help for the subcommand(s)\n");
+        } else if version {
+            let versions = self.versions(id);
+            let value = if versions.1.len > 0 && (long || versions.0.len == 0) {
+                &versions.1
+            } else { &versions.0 };
+            line.byte(b' ');
+            value.write(&mut line);
             line.byte(b'\n');
         } else {
-            if full && spec.about.len > 0 { spec.about.write(&mut line); line.byte(b'\n'); }
-            line.text(b"Usage: ");
-            let mut chain = [0usize; 8];
-            let mut count = 0usize;
-            let mut current = id;
-            while current != 0 {
-                chain[count] = current;
-                count += 1;
-                current = self.node(current).parent;
-            }
-            self.root.name.write(&mut line);
-            while count > 0 {
-                count -= 1;
-                line.byte(b' ');
-                self.node(chain[count]).name.write(&mut line);
-            }
             let mut i = 0usize;
             while i < spec.len {
                 let arg = &spec.args[i];
-                if (arg.hidden || spec.required_group_member(&arg.id)) && !arg.required {
+                if (arg.hidden_for(long) || spec.required_group_member(&arg.id)) && !arg.required {
                     i += 1;
                     continue;
                 }
                 line.byte(b' ');
                 if !arg.required { line.byte(b'['); }
                 if arg.last { line.text(b"-- "); }
-                arg.write(&mut line, false);
+                arg.write(&mut line, false, long);
                 if !arg.required { line.byte(b']'); }
                 i += 1;
             }
@@ -1284,7 +1410,7 @@ impl Command {
                             let mut member = spec.args[k];
                             if member.id.same(&group.members[j]) {
                                 if let ArgAction::Append = member.action { member.action = ArgAction::Set; }
-                                member.write(&mut line, false);
+                                member.write(&mut line, false, long);
                                 break;
                             }
                             k += 1;
@@ -1302,9 +1428,9 @@ impl Command {
             if full {
                 let mut j = 0usize;
                 while j < spec.len {
-                    if spec.args[j].hidden { j += 1; continue; }
+                    if spec.args[j].hidden_for(long) { j += 1; continue; }
                     line.text(b"  ");
-                    spec.args[j].write(&mut line, true);
+                    spec.args[j].write(&mut line, true, long);
                     line.byte(b'\n');
                     j += 1;
                 }
@@ -1318,7 +1444,8 @@ impl Command {
                         line.text(b"  ");
                         self.children[k].name.write(&mut line);
                         line.text(b"  ");
-                        self.children[k].about.write(&mut line);
+                        if self.children[k].about.len != 0 { self.children[k].about.write(&mut line); }
+                        else { self.children[k].long_about.write(&mut line); }
                         let mut shown = false;
                         let mut alias = 0usize;
                         while alias < self.children[k].alias_count {
@@ -1332,6 +1459,9 @@ impl Command {
                         if shown { line.byte(b']'); }
                         line.byte(b'\n');
                         k += 1;
+                    }
+                    if flags.help_subcommand {
+                        line.text(b"  help  Print this message or the help of the given subcommand(s)\n");
                     }
                 }
             }
@@ -1353,6 +1483,7 @@ impl Arg {
 
     pub fn get_long(&self) -> Result<&Text, crate::parser::Missing> { present(&self.long) }
     pub fn get_help(&self) -> Result<&Text, crate::parser::Missing> { present(&self.help) }
+    pub fn get_long_help(&self) -> Result<&Text, crate::parser::Missing> { present(&self.long_help) }
     pub fn get_env(&self) -> Result<&Text, crate::parser::Missing> { present(&self.env) }
 
     pub fn get_short(&self) -> Result<u8, crate::parser::Missing> {
@@ -1387,7 +1518,9 @@ impl<'a> Arguments<'a> {
 impl Command {
     pub fn get_name(&self) -> &Text { &self.root.name }
     pub fn get_about(&self) -> Result<&Text, crate::parser::Missing> { present(&self.root.about) }
+    pub fn get_long_about(&self) -> Result<&Text, crate::parser::Missing> { present(&self.root.long_about) }
     pub fn get_version(&self) -> Result<&Text, crate::parser::Missing> { present(&self.root.version) }
+    pub fn get_long_version(&self) -> Result<&Text, crate::parser::Missing> { present(&self.root.long_version) }
     pub fn is_subcommand_required_set(&self) -> bool { self.root.required }
     pub fn has_subcommands(&self) -> bool { self.len > 0 }
     pub fn get_arguments(&self) -> Arguments<'_> { Arguments { command: self, index: 0 } }
@@ -1441,12 +1574,17 @@ impl Command {
 
 
 #[derive(Drop)]
+pub(crate) enum Child { Named(usize), Help, Unknown }
+
+#[derive(Copy, Drop)]
 pub(crate) enum LongMatch { Argument(usize), Help, Version, Unknown }
 
 
 #[derive(Copy, Drop)]
 pub(crate) struct Switches {
     pub(crate) help: bool,
+    pub(crate) help_subcommand: bool,
     pub(crate) version: bool,
+    has_version: bool,
     pub(crate) infer: bool,
 }
