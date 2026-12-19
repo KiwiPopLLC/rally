@@ -1,0 +1,71 @@
+//! Adapted from clap's builder/template_help.rs examples.
+use rally::{Arg, ArgAction, builder::Command, error::ErrorKind};
+
+fn matches<const N: usize, const M: usize>(out: &[u8; N], n: usize, expected: &[u8; M]) -> bool {
+    if n != M || n > N { return false; }
+    let mut i = 0usize;
+    while i < n {
+        if out[i] != expected[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
+fn app() -> Command {
+    Command::new(b"MyApp").version(b"1.0").author(b"Example team").about(b"Does awesome things")
+        .arg(Arg::new(b"config").short(b'c').long(b"config").value_name(b"FILE").help(b"Sets a custom config file"))
+        .arg(Arg::new(b"output").required(true).help(b"Sets an optional output file"))
+        .arg(Arg::new(b"d").short(b'd').action(ArgAction::Count).help(b"Turn debugging information on"))
+        .subcommand(Command::new(b"test").about(b"does testing things"))
+}
+
+fn ordered() -> bool {
+    let command = app().help_template(b"{bin} {version}\n{author}\n{about}\n\nUsage: {usage}\n\nOptions:\n{options}\nArguments:\n{positionals}\nCommands:\n{subcommands}");
+    let expected = b"MyApp 1.0\nExample team\nDoes awesome things\n\nUsage: MyApp [OPTIONS] <output> [COMMAND]\n\nOptions:\n  -c, --config <FILE>  Sets a custom config file\n  -d...                Turn debugging information on\n  -h, --help           Print help\n  -V, --version        Print version\nArguments:\n  <output>  Sets an optional output file\nCommands:\n  test  does testing things\n  help  Print this message or the help of the given subcommand(s)\n";
+    let mut out = [0u8; 512];
+    let e = match command.try_get_matches_from(b"MyApp --help") { Err(e) => e, _ => return false };
+    match command.render_display(&e, &mut out) { Ok(n) => matches(&out, n, expected), _ => false }
+}
+
+fn limited() -> bool {
+    let mut out = [7u8; 4];
+    match Command::new(b"x").help_template(b"{name}{name}{name}{name}").render_help(&mut out) {
+        Err(e) => match e.kind() { ErrorKind::BufferTooSmall => {}, _ => return false },
+        _ => return false,
+    }
+    if out[0] != 7 || out[3] != 7 { return false; }
+    match Command::new(b"abc").help_template(b"{name}").render_help(&mut out) {
+        Ok(n) => if !matches(&out, n, b"abc\n") { return false; }, _ => return false,
+    }
+    match Command::new(b"abc").help_template(&[32u8; 513]).render_help(&mut out) {
+        Err(e) => match e.kind() { ErrorKind::InvalidDefinition => true, _ => false }, _ => false,
+    }
+}
+
+pub fn run() -> u8 {
+    if !ordered() { return 1; }
+    if !limited() { return 2; }
+    let mut out = [0u8; 64];
+    let c = Command::new(b"x").display_name(b"Name").author(b"Team").before_help(b"Hi")
+        .before_long_help(b"Welcome").after_help(b"Bye").after_long_help(b"Done")
+        .help_template(b"{before-help}{name}{tab}{author}{about-section}{unknown}{after-help}");
+    match c.get_author() { Ok(v) => if !v.is(b"Team") { return 3; }, _ => return 4 }
+    match c.render_help(&mut out) {
+        Ok(n) => if !crate::equals(&out, n, b"Hi\n\nName  Team{unknown}\n\nBye\n") { return 5; }, _ => return 6,
+    }
+    match c.render_long_help(&mut out) {
+        Ok(n) => if !crate::equals(&out, n, b"Welcome\n\nName  Team{unknown}\n\nDone\n") { return 7; }, _ => return 8,
+    }
+    match app().help_template(b"").render_help(&mut out) {
+        Ok(n) => if !crate::equals(&out, n, b"\n") { return 9; }, _ => return 10,
+    }
+    match app().override_help(b"{name}").help_template(b"ignored").render_help(&mut out) {
+        Ok(n) => if !crate::equals(&out, n, b"{name}\n") { return 11; }, _ => return 12,
+    }
+    let c = Command::new(b"run").next_line_help(true).help_template(b"{all-args}");
+    if !c.is_next_line_help_set() { return 13; }
+    match c.render_help(&mut out) {
+        Ok(n) => if !crate::equals(&out, n, b"Options:\n  -h, --help\n          Print help\n") { return 14; }, _ => return 15,
+    }
+    0
+}

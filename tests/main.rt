@@ -2,6 +2,7 @@ mod optional;
 mod positions;
 mod matches;
 mod display;
+mod template;
 mod settings;
 mod conditions;
 mod arity;
@@ -86,6 +87,7 @@ fn main() -> u8 {
     let opt = optional::run(); if opt != 0 { return opt; }
     let code = positions::run(); if code != 0 { return code; }
     let rc = matches::run(); if rc != 0 { return rc; }
+    let rc = template::run(); if rc != 0 { return rc; }
     let display_rc = display::run(); if display_rc != 0 { return display_rc; }
     let settings_rc = settings::run();
     if settings_rc != 0 { return settings_rc; }

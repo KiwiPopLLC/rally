@@ -633,3 +633,38 @@ order in either direction. The last selects only value-taking options.
 `args` takes a fixed array of Arg values within the eight-argument limit.
 `try_get_matches_mut` and `try_get_matches_from_mut` reuse definitions
 without retaining matches or writing inferred indices back to the builder.
+
+### Custom help templates
+
+Use a template to select the order and headings of the help sections.
+Without a template Rally keeps its compact layout.
+
+```rust
+let app = Command::new(b"pack").author(b"Tools team").version(b"1.0")
+    .about(b"Build an archive")
+    .before_help(b"Archive tools").after_help(b"See pack.example for details")
+    .help_template(b"{before-help}{name} {version}\n{author-with-newline}{about-with-newline}\n{usage-heading} {usage}\n\n{all-args}{after-help}");
+```
+
+Use `display_name` for the title. The `{bin}` tag uses the command path.
+`{author}` and `{about}` accept the suffixes `-with-newline` and
+`-section`. A section adds a newline on either side of a present value.
+Use `{options}`, `{positionals}` and `{subcommands}` to arrange lists
+separately. `{tab}` inserts two spaces. Unknown tags stay literal.
+`override_help` supplies literal text and takes precedence over a template.
+
+`render_long_help` uses the long descriptions and separates argument
+labels from their explanations. `before_long_help` and `after_long_help`
+fall back to their short forms. For a separate line in short help, set
+`next_line_help(true)` on the command or an argument. In a template a
+single argument switches its whole section to that layout.
+`render_display` uses short help for `--help` when no long descriptions
+or visibility differences exist.
+
+Templates and overrides hold 512 bytes per command. Individual metadata
+fields hold 48 bytes each. Rendering uses the caller's buffer size as a
+limit on intermediate text, including whitespace before trimming. On
+failure it leaves the buffer untouched. Empty metadata counts as absent.
+Columns count bytes. Terminal-width wrapping, styled output, custom
+headings and Clap's full usage inference are still limited. See
+[template tests](tests/template.rt).

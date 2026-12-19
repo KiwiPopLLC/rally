@@ -1,6 +1,8 @@
 //! Inline command definitions. A builder can be reused for many invocations.
 use crate::error::{Error, ErrorKind};
 use crate::{Line, Word};
+mod template;
+use template::Help;
 
 #[derive(Copy, Drop)]
 pub struct Text {
@@ -232,6 +234,7 @@ pub struct Arg {
     value_name: Text,
     help: Text,
     long_help: Text,
+    next_line: bool,
     hide_short: bool,
     hide_long: bool,
     valid: bool,
@@ -249,7 +252,7 @@ impl Arg {
             conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
             condition_count: 0,
             dependency: [Text::empty(); 4], env: Text::empty(), default: Text::empty(), has_default: false, missing: DefaultValue::None,
-            min_words: 1, max_words: 1, delimiter: 0, hidden: false, hide_default: false, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), long_help: Text::empty(), hide_short: false, hide_long: false, valid: true,
+            min_words: 1, max_words: 1, delimiter: 0, hidden: false, hide_default: false, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), long_help: Text::empty(), next_line: false, hide_short: false, hide_long: false, valid: true,
         }
     }
 
@@ -671,6 +674,11 @@ impl Arg {
     }
 
     fn write<const N: usize>(&self, out: &mut Line<N>, full: bool, long: bool) {
+        self.write_label(out, full);
+        if full { self.write_description(out, long, false); }
+    }
+
+    fn write_label<const N: usize>(&self, out: &mut Line<N>, full: bool) {
         if self.short != 0 && (full || self.long.len == 0) {
             out.byte(b'-');
             out.byte(self.short);
@@ -699,27 +707,29 @@ impl Arg {
         }
         if let ArgAction::Append = self.action { if self.min_words == self.max_words { out.text(b"..."); } }
         if let ArgAction::Count = self.action { out.text(b"..."); }
-        if full {
-            let message = if self.long_help.len > 0 && (long || self.help.len == 0) {
-                &self.long_help
-            } else { &self.help };
-            if message.len != 0 { out.text(b"  "); message.write(out); }
-            let mut i = 0usize;
-            let mut shown = false;
-            while i < self.alias_count {
-                if self.visible[i] {
-                    if shown { out.text(b", "); } else { out.text(b" [aliases: "); }
-                    self.aliases[i].write(out);
-                    shown = true;
-                }
-                i += 1;
+    }
+
+    fn write_description<const N: usize>(&self, out: &mut Line<N>, long: bool, template: bool) {
+        let message = if self.long_help.len > 0 && (long || self.help.len == 0) {
+            &self.long_help
+        } else { &self.help };
+        if template { self.template_description(out, long, message); return; }
+        if message.len != 0 { out.text(b"  "); message.write(out); }
+        let mut i = 0usize;
+        let mut shown = false;
+        while i < self.alias_count {
+            if self.visible[i] {
+                if shown { out.text(b", "); } else { out.text(b" [aliases: "); }
+                self.aliases[i].write(out);
+                shown = true;
             }
-            if shown { out.byte(b']'); }
-            if self.has_default && !self.hide_default {
-                out.text(b" [default ");
-                self.default.write(out);
-                out.byte(b']');
-            }
+            i += 1;
+        }
+        if shown { out.byte(b']'); }
+        if self.has_default && !self.hide_default {
+            out.text(b" [default ");
+            self.default.write(out);
+            out.byte(b']');
         }
     }
 }
@@ -811,6 +821,7 @@ pub(crate) struct Spec {
     pub(crate) required: bool,
     pub(crate) name: Text,
     pub(crate) version: Text,
+    help: Help,
     about: Text,
     long_about: Text,
     long_version: Text,
@@ -821,6 +832,33 @@ pub(crate) struct Spec {
 }
 
 impl Spec {
+    fn write_groups<const N: usize>(&self, line: &mut Line<N>) {
+        let mut g = 0usize;
+        while g < self.group_count {
+            let group = &self.groups[g];
+            if group.required {
+                line.text(b" <");
+                let mut j = 0usize;
+                while j < group.len {
+                    if j > 0 { line.byte(b'|'); }
+                    let mut k = 0usize;
+                    while k < self.len {
+                        let mut member = self.args[k];
+                        if member.id.same(&group.members[j]) {
+                            if let ArgAction::Append = member.action { member.action = ArgAction::Set; }
+                            member.write_label(line, false);
+                            break;
+                        }
+                        k += 1;
+                    }
+                    j += 1;
+                }
+                line.byte(b'>');
+            }
+            g += 1;
+        }
+    }
+
     fn new(name: Text) -> Spec {
         Spec {
             flags: Arg::new(b"command"), short_visible: [false; 4],
@@ -828,7 +866,7 @@ impl Spec {
             hidden: false, no_help: false, no_help_subcommand: false, no_version: false, propagate_version: false,
             help_if_empty: false, negate_requirements: false, args_conflict: false, precedence: false, missing_pos: false, external: false,
             override_self: false, parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
-            long_about: Text::empty(), long_version: Text::empty(), index: 0,
+            help: Help::new(), long_about: Text::empty(), long_version: Text::empty(), index: 0,
             groups: [ArgGroup::new(b""); 4], group_count: 0,
             args: [Arg::new(b""); 8], len: 0, valid: true,
         }
@@ -962,7 +1000,7 @@ impl Spec {
             alias += 1;
         }
         if (self.propagate_version && !flags.has_version) || !self.valid || !self.name.label() || !self.version.valid || !self.about.valid
-            || !self.long_about.valid || !self.long_version.valid {
+            || !self.help.valid() || !self.long_about.valid || !self.long_version.valid {
             return Err(self.error(ErrorKind::InvalidDefinition, 0, self.name));
         }
         let mut i = 0usize;
@@ -1473,7 +1511,11 @@ impl Command {
         if id > self.len || !self.node(id).name.same(&error.command) {
             return Err(self.root.error(ErrorKind::InvalidSubcommand, error.offset, error.command));
         }
-        self.render(id, out, output, error.long)
+        let long = match output {
+            Output::Help => error.long && (!self.node(id).help.custom() || self.has_long_help(id)),
+            _ => error.long,
+        };
+        self.render(id, out, output, long)
     }
 
     pub fn render_help<const N: usize>(&self, out: &mut [u8; N]) -> Result<usize, Error> {
@@ -1523,6 +1565,8 @@ impl Command {
             child += 1;
         }
         let mut line = Line { buf: [0u8; N], len: 0, full: false };
+        if full && spec.help.custom() { return self.custom_help(id, long, out); }
+        if full { spec.help.before(&mut line, long); }
         if topic {
             line.text(b"Print this message or the help of the given subcommand(s)\n\nUsage: ");
         } else if !version {
@@ -1590,30 +1634,7 @@ impl Command {
                 if !arg.required { line.byte(b']'); }
                 i += 1;
             }
-            let mut g = 0usize;
-            while g < spec.group_count {
-                let group = &spec.groups[g];
-                if group.required {
-                    line.text(b" <");
-                    let mut j = 0usize;
-                    while j < group.len {
-                        if j > 0 { line.byte(b'|'); }
-                        let mut k = 0usize;
-                        while k < spec.len {
-                            let mut member = spec.args[k];
-                            if member.id.same(&group.members[j]) {
-                                if let ArgAction::Append = member.action { member.action = ArgAction::Set; }
-                                member.write(&mut line, false, long);
-                                break;
-                            }
-                            k += 1;
-                        }
-                        j += 1;
-                    }
-                    line.byte(b'>');
-                }
-                g += 1;
-            }
+            spec.write_groups(&mut line);
             if visible || spec.external {
                 if spec.required { line.text(b" <COMMAND>"); } else { line.text(b" [COMMAND]"); }
             }
@@ -1623,12 +1644,23 @@ impl Command {
                 while j < spec.len {
                     if spec.args[order[j]].hidden_for(long) { j += 1; continue; }
                     line.text(b"  ");
-                    spec.args[order[j]].write(&mut line, true, long);
+                    let a = &spec.args[order[j]];
+                    if spec.help.next_line || a.next_line {
+                        a.write_label(&mut line, true);
+                        line.text(b"\n          ");
+                        a.write_description(&mut line, long, true);
+                    } else { a.write(&mut line, true, long); }
                     line.byte(b'\n');
                     j += 1;
                 }
-                if flags.help { line.text(b"  -h, --help  Print help\n"); }
-                if flags.version { line.text(b"  -V, --version  Print version\n"); }
+                if flags.help {
+                    if spec.help.next_line { line.text(b"  -h, --help\n          Print help\n"); }
+                    else { line.text(b"  -h, --help  Print help\n"); }
+                }
+                if flags.version {
+                    if spec.help.next_line { line.text(b"  -V, --version\n          Print version\n"); }
+                    else { line.text(b"  -V, --version  Print version\n"); }
+                }
                 if visible {
                     line.text(b"Commands:\n");
                     let mut k = 0usize;
@@ -1682,6 +1714,7 @@ impl Command {
                 }
             }
         }
+        if full { spec.help.footer(&mut line, long); }
         if line.full { return Err(spec.error(ErrorKind::BufferTooSmall, 0, Text::empty())); }
         let mut i = 0usize;
         while i < line.len { out[i] = line.buf[i]; i += 1; }
