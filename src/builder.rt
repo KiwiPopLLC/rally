@@ -163,7 +163,7 @@ impl ValueParser {
 }
 
 #[derive(Copy, Drop)]
-pub(crate) enum Trigger { RequiredIf, RequiredAll, Unless, UnlessAll, RequiresIf, DefaultIf(bool, DefaultValue) }
+pub(crate) enum Trigger { RequiredIf, RequiredAll, Unless, UnlessAll, RequiresIf, DefaultIf(bool, DefaultValues) }
 
 #[derive(Copy, Drop)]
 pub enum ArgPredicate { IsPresent, Equals(Text) }
@@ -183,6 +183,95 @@ impl IntoDefault for DefaultValue {
 }
 impl<'a, const N: usize> IntoDefault for &'a [u8; N] {
     fn into_default(self) -> DefaultValue { DefaultValue::Some(Text::from(self)) }
+}
+
+/// Raw defaults, before delimiter expansion. End offsets preserve empty
+/// strings without reserving a full Text per item in every argument.
+#[derive(Copy, Drop)]
+pub struct DefaultValues {
+    bytes: [u8; 96],
+    ends: [u8; 24],
+    count: u8,
+    valid: bool,
+}
+
+impl DefaultValues {
+    fn empty() -> Self {
+        DefaultValues { bytes: [0u8; 96], ends: [0u8; 24], count: 0, valid: true }
+    }
+
+    fn pack<const N: usize>(values: &[Text; N]) -> Self {
+        let mut list = Self::empty();
+        if N > 24 { list.valid = false; return list; }
+        let mut used = 0usize;
+        let mut i = 0usize;
+        while i < N {
+            let value = &values[i];
+            if !value.valid || value.len > 96 - used { list.valid = false; return list; }
+            let mut j = 0usize;
+            while j < value.len {
+                list.bytes[used] = value.bytes[j];
+                used += 1;
+                j += 1;
+            }
+            list.ends[i] = used as u8;
+            i += 1;
+        }
+        list.count = N as u8;
+        list
+    }
+
+    pub fn len(&self) -> usize { self.count as usize }
+    pub fn is_empty(&self) -> bool { self.count == 0 }
+    pub fn get(&self, index: usize) -> Result<Text, crate::parser::Missing> {
+        if index >= self.len() { return Err(crate::parser::Missing {}); }
+        let start = if index == 0 { 0usize } else { self.ends[index - 1] as usize };
+        Ok(Text::read(&self.bytes, start, self.ends[index] as usize))
+    }
+
+    fn write<const N: usize>(&self, out: &mut Line<N>) {
+        let mut i = 0usize;
+        while i < self.len() {
+            if i > 0 { out.byte(32); }
+            if let Ok(text) = self.get(i) { write_default(out, &text); }
+            i += 1;
+        }
+    }
+}
+
+// Match clap's quoting of empty values and ASCII whitespace.
+fn write_default<const N: usize>(out: &mut Line<N>, value: &Text) {
+    let mut quote = value.len == 0;
+    let mut i = 0usize;
+    while i < value.len {
+        let b = value.bytes[i];
+        if b == 32 || (b >= 9 && b <= 13) { quote = true; }
+        i += 1;
+    }
+    if !quote { value.write(out); return; }
+    out.byte(34);
+    i = 0;
+    while i < value.len {
+        let b = value.bytes[i];
+        match b {
+            9 => out.text(b"\\t"),
+            10 => out.text(b"\\n"),
+            13 => out.text(b"\\r"),
+            0 => out.text(b"\\0"),
+            34 | 92 => { out.byte(92); out.byte(b); },
+            _ => {
+                if b < 32 || b == 127 {
+                    let hex = b"0123456789abcdef";
+                    out.text(b"\\u{");
+                    if b >= 16 { out.byte(hex[(b / 16) as usize]); }
+                    out.byte(hex[(b % 16) as usize]);
+                    out.byte(125);
+                } else { out.byte(b); }
+            }
+        }
+        i += 1;
+    }
+    out.byte(34);
 }
 
 #[derive(Copy, Drop)]
@@ -216,9 +305,8 @@ pub struct Arg {
     pub(crate) condition_count: usize,
     pub(crate) dependency: [Text; 4],
     pub(crate) env: Text,
-    pub(crate) default: Text,
-    pub(crate) has_default: bool,
-    pub(crate) missing: DefaultValue,
+    pub(crate) default: DefaultValues,
+    pub(crate) missing: DefaultValues,
     pub(crate) delimiter: u8,
     pub(crate) min_words: usize,
     pub(crate) max_words: usize,
@@ -251,7 +339,7 @@ impl Arg {
             exclusive: false, shared: false, inherited: false, parser: ValueParser::String, required: false, conflict: [Text::empty(); 4],
             conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
             condition_count: 0,
-            dependency: [Text::empty(); 4], env: Text::empty(), default: Text::empty(), has_default: false, missing: DefaultValue::None,
+            dependency: [Text::empty(); 4], env: Text::empty(), default: DefaultValues::empty(), missing: DefaultValues::empty(),
             min_words: 1, max_words: 1, delimiter: 0, hidden: false, hide_default: false, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), long_help: Text::empty(), next_line: false, hide_short: false, hide_long: false, valid: true,
         }
     }
@@ -432,23 +520,57 @@ impl Arg {
     pub fn default_value_if<const N: usize, P: IntoPredicate, V: IntoDefault>(
         self, id: &[u8; N], predicate: P, value: V,
     ) -> Arg {
-        let default = value.into_default();
-        match predicate.predicate() {
-            ArgPredicate::IsPresent => self.condition(Trigger::DefaultIf(true, default), Text::from(id), Text::empty()),
-            ArgPredicate::Equals(key) => self.condition(Trigger::DefaultIf(false, default), Text::from(id), key),
+        let default = match value.into_default() {
+            DefaultValue::Some(text) => DefaultValues::pack(&[text]),
+            DefaultValue::None => DefaultValues::empty(),
+        };
+        self.conditional_default(Text::from(id), predicate.predicate(), default)
+    }
+
+    pub fn default_values_if<const N: usize, P: IntoPredicate, const M: usize>(
+        self, id: &[u8; N], predicate: P, values: [Text; M],
+    ) -> Arg {
+        self.conditional_default(Text::from(id), predicate.predicate(), DefaultValues::pack(&values))
+    }
+
+    pub fn default_values_ifs<const N: usize, const M: usize>(
+        mut self, rules: [(Text, ArgPredicate, [Text; M]); N],
+    ) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            let rule = &rules[i];
+            self = self.conditional_default(rule.0, rule.1, DefaultValues::pack(&rule.2));
+            i += 1;
+        }
+        self
+    }
+
+    fn conditional_default(self, id: Text, predicate: ArgPredicate, default: DefaultValues) -> Arg {
+        match predicate {
+            ArgPredicate::IsPresent => self.condition(Trigger::DefaultIf(true, default), id, Text::empty()),
+            ArgPredicate::Equals(key) => self.condition(Trigger::DefaultIf(false, default), id, key),
         }
     }
 
-    pub fn default_missing_value<const N: usize>(mut self, value: &[u8; N]) -> Arg {
-        self.missing = DefaultValue::Some(Text::from(value));
+    pub fn default_missing_value<const N: usize>(self, value: &[u8; N]) -> Arg {
+        self.default_missing_values([Text::from(value)])
+    }
+
+    pub fn default_missing_values<const N: usize>(mut self, values: [Text; N]) -> Arg {
+        self.missing = DefaultValues::pack(&values);
         self
     }
 
-    pub fn default_value<const N: usize>(mut self, value: &[u8; N]) -> Arg {
-        self.default = Text::from(value);
-        self.has_default = true;
+    pub fn default_value<const N: usize>(self, value: &[u8; N]) -> Arg {
+        self.default_values([Text::from(value)])
+    }
+
+    pub fn default_values<const N: usize>(mut self, values: [Text; N]) -> Arg {
+        self.default = DefaultValues::pack(&values);
         self
     }
+
+    pub fn get_default_values(&self) -> &DefaultValues { &self.default }
 
     pub fn long_help<const N: usize>(mut self, message: &[u8; N]) -> Arg {
         self.long_help = Text::from(message);
@@ -636,8 +758,8 @@ impl Arg {
         if !self.valid || !self.id.label() || !self.value_name.label()
             || !self.default.valid || !self.help.valid || !self.long_help.valid { return false; }
         if self.min_words == 0 && (self.positional() || !self.action.takes_values()) { return false; }
-        if let DefaultValue::Some(value) = self.missing {
-            if !value.valid() || self.positional() || !self.action.takes_values() { return false; }
+        if !self.missing.valid || (!self.missing.is_empty() && (self.positional() || !self.action.takes_values())) {
+            return false;
         }
         if self.max_words == 0 || self.min_words > self.max_words || self.max_words > 24 { return false; }
         if self.max_words > 1 && !self.action.takes_values() { return false; }
@@ -654,7 +776,7 @@ impl Arg {
             if self.short == self.short_aliases[i] { return false; }
             i += 1;
         }
-        if !self.action.takes_values() && (self.positional() || self.has_default) { return false; }
+        if !self.action.takes_values() && (self.positional() || !self.default.is_empty()) { return false; }
         if self.delimiter != 0 || self.terminator.len > 0 || self.negative {
             if !self.action.takes_values() { return false; }
         }
@@ -705,7 +827,7 @@ impl Arg {
             if i < self.max_words { out.text(b"..."); }
             if self.min_words == 0 { out.byte(b']'); }
         }
-        if let ArgAction::Append = self.action { if self.min_words == self.max_words { out.text(b"..."); } }
+        if self.positional() && self.appends() && self.min_words == self.max_words { out.text(b"..."); }
         if let ArgAction::Count = self.action { out.text(b"..."); }
     }
 
@@ -726,7 +848,7 @@ impl Arg {
             i += 1;
         }
         if shown { out.byte(b']'); }
-        if self.has_default && !self.hide_default {
+        if !self.default.is_empty() && !self.hide_default {
             out.text(b" [default ");
             self.default.write(out);
             out.byte(b']');
@@ -1043,13 +1165,9 @@ impl Spec {
             let arg = &self.args[i];
             let invalid = self.error(ErrorKind::InvalidDefinition, 0, arg.id);
             if let ArgAction::Version = arg.action { if !flags.has_version { return Err(invalid); } }
-            if !arg.valid_arg() || (arg.has_default && arg.required) { return Err(invalid); }
-            if let DefaultValue::Some(value) = arg.missing {
-                if let Err(e) = crate::parser::validate_value(self, arg, &value) { return Err(e); }
-            }
-            if arg.has_default {
-                if let Err(e) = crate::parser::validate_default(self, arg) { return Err(e); }
-            }
+            if !arg.valid_arg() || (!arg.default.is_empty() && arg.required) { return Err(invalid); }
+            if let Err(e) = crate::parser::validate_defaults(self, arg, &arg.missing) { return Err(e); }
+            if let Err(e) = crate::parser::validate_defaults(self, arg, &arg.default) { return Err(e); }
             if flags.help && (arg.has_short(b'h') || arg.has_long(&Text::from(b"help"))) { return Err(invalid); }
             if flags.version && (arg.has_short(b'V') || arg.has_long(&Text::from(b"version"))) { return Err(invalid); }
             let mut target = 0usize;
@@ -1063,10 +1181,8 @@ impl Spec {
                 if !self.contains(&c.id) { return Err(invalid); }
                 if let Trigger::DefaultIf(_, value) = c.trigger {
                     if !arg.action.takes_values() || arg.required { return Err(invalid); }
-                    if let DefaultValue::Some(text) = value {
-                        if !text.valid { return Err(invalid); }
-                        if let Err(e) = crate::parser::validate_value(self, arg, &text) { return Err(e); }
-                    }
+                    if !value.valid { return Err(invalid); }
+                    if let Err(e) = crate::parser::validate_defaults(self, arg, &value) { return Err(e); }
                 }
                 condition += 1;
             }

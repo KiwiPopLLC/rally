@@ -60,7 +60,7 @@ fn expanded<const N: usize>(line: &mut Line<N>, value: &Text) {
 impl Arg {
     pub(super) fn template_description<const N: usize>(&self, line: &mut Line<N>, long: bool, message: &Text) {
         expanded(line, message);
-        let default = self.has_default && !self.hide_default;
+        let default = !self.default.is_empty() && !self.hide_default;
         let mut count = 0usize;
         let mut i = 0usize;
         while i < self.alias_count {
@@ -249,7 +249,7 @@ impl Command {
                     if a.required { line.byte(b'<'); }
                     a.value_name.write(line);
                     if a.required { line.byte(b'>'); } else { line.byte(b']'); }
-                    if a.max_words > 1 { line.text(b"..."); }
+                    if a.max_words > 1 || a.appends() { line.text(b"..."); }
                 }
                 i += 1;
             }
@@ -392,7 +392,7 @@ fn label_arg<const N: usize>(a: &Arg, line: &mut Line<N>) {
         line.byte(b'[');
         a.value_name.write(line);
         line.byte(b']');
-        if a.max_words > 1 { line.text(b"..."); }
+        if a.max_words > 1 || a.appends() { line.text(b"..."); }
         return;
     }
     if !a.positional() && a.short == 0 { line.text(b"    "); }

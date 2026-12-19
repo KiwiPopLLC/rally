@@ -499,6 +499,45 @@ is selected. Conflicts still apply. `Arg::exclusive(true)` rejects other
 explicit argument IDs and waives ordinary required arguments. Required
 groups are checked independently. See [the settings tests](tests/settings.rt).
 
+### Multiple default values
+
+Pass an array of `Text` values to set a list. Each item can have a
+different length.
+
+```rust
+use rally::{Arg, ArgAction, Text};
+use rally::builder::Command;
+
+fn app() -> Command {
+    let files = Arg::new(b"files").long(b"files").action(ArgAction::Append)
+        .num_args_range(0, 1).require_equals(true).value_delimiter(b';')
+        .default_values([Text::from(b"input"), Text::from(b"output")])
+        .default_values_if(b"mode", b"test", [Text::from(b"fixture"), Text::from(b"log")])
+        .default_missing_values([Text::from(b"a;b"), Text::from(b"c")]);
+    Command::new(b"app").arg(Arg::new(b"mode").long(b"mode")).arg(files)
+}
+```
+
+With no arguments, `files` contains `input` and `output`. Using
+`--mode test` selects `fixture` and `log`. An explicit `--files` yields
+one command-line occurrence containing `a`, `b` and `c`. An explicit
+`--files=` supplies a single empty string. Repeated options keep their
+own occurrence boundaries. A configured environment value replaces
+the entire ordinary or conditional default list.
+
+`get_default_values()` returns the raw unconditional list before
+delimiter expansion. Use `len`, `is_empty` and zero-based `get`.
+Each ordinary or missing-value setter replaces its previous list.
+An empty array clears it. For multiple conditions, `default_values_ifs`
+takes an array of `(Text, ArgPredicate, [Text; M])` tuples. The first
+matching condition wins. Chain `default_values_if` for different lengths.
+
+Each list holds up to 24 raw entries and 96 bytes in total. Each entry
+has the standard 48-byte limit. Empty entries count. Delimiter expansion
+also has to fit the command's 24-value limit. Invalid default offsets are
+relative to the failing entry. Help quotes empty defaults and those
+containing ASCII whitespace. See [the default tests](tests/defaults.rt).
+
 ### Conditional defaults
 
 `Arg::default_value_if(b"mode", b"dev", b"1")` uses 1 when any matching
