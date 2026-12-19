@@ -744,6 +744,8 @@ pub(crate) struct Spec {
     no_version: bool,
     pub(crate) help_if_empty: bool,
     pub(crate) negate_requirements: bool,
+    pub(crate) args_conflict: bool,
+    pub(crate) precedence: bool,
     pub(crate) external: bool,
     pub(crate) override_self: bool,
     pub(crate) groups: [ArgGroup; 4],
@@ -764,7 +766,7 @@ impl Spec {
         Spec {
             aliases: [Text::empty(); 4], visible: [false; 4], alias_count: 0, infer: false, infer_long: false,
             hidden: false, no_help: false, no_version: false,
-            help_if_empty: false, negate_requirements: false, external: false,
+            help_if_empty: false, negate_requirements: false, args_conflict: false, precedence: false, external: false,
             override_self: false, parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
             groups: [ArgGroup::new(b""); 4], group_count: 0,
             args: [Arg::new(b""); 8], len: 0, valid: true,
@@ -1097,6 +1099,18 @@ impl Command {
         self
     }
     pub fn is_arg_required_else_help_set(&self) -> bool { self.root.help_if_empty }
+
+    pub fn args_conflicts_with_subcommands(mut self, yes: bool) -> Command {
+        self.root.args_conflict = yes;
+        self
+    }
+    pub fn is_args_conflicts_with_subcommands_set(&self) -> bool { self.root.args_conflict }
+
+    pub fn subcommand_precedence_over_arg(mut self, yes: bool) -> Command {
+        self.root.precedence = yes;
+        self
+    }
+    pub fn is_subcommand_precedence_over_arg_set(&self) -> bool { self.root.precedence }
 
     pub fn subcommand_negates_reqs(mut self, yes: bool) -> Command {
         self.root.negate_requirements = yes;

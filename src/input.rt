@@ -11,6 +11,8 @@ struct Input<'a, const N: usize> {
     len: usize,
     cursor: usize,
     nul: bool,
+    command: &'a Command,
+    node: usize,
 }
 
 impl<'a, const N: usize> Input<'a, N> {
@@ -46,6 +48,10 @@ impl<'a, const N: usize> Input<'a, N> {
         true
     }
 
+    fn starts_child(&self, spec: &Spec, word: &Word) -> bool {
+        spec.precedence && !spec.args_conflict && self.command.find_child(self.node, self.bytes, word) != 0
+    }
+
     fn boundary(&self, arg: &Arg, word: &Word) -> bool {
         !arg.allow_hyphens && word.end - word.start > 1 && self.bytes[word.start] == b'-'
             && !(arg.negative && self.negative(word))
@@ -60,6 +66,9 @@ impl<'a, const N: usize> Input<'a, N> {
             Word { start, end: token.end }
         } else {
             let word = self.word();
+            if self.starts_child(spec, &word) {
+                return Err(spec.error(ErrorKind::InvalidValue, token.start, arg.id));
+            }
             if word.start == self.len || self.boundary(arg, &word) {
                 if arg.negative && self.boundary(arg, &word) {
                     return Err(spec.error(ErrorKind::UnknownArgument, word.start, arg.id));
@@ -83,7 +92,7 @@ impl<'a, const N: usize> Input<'a, N> {
             let saved = self.cursor;
             let next = self.word();
             if arg.terminator.len != 0 && arg.terminator.matches(self.bytes, &next) { break; }
-            if next.start == self.len || (options && self.boundary(arg, &next)) {
+            if next.start == self.len || (options && (self.boundary(arg, &next) || self.starts_child(spec, &next))) {
                 self.cursor = saved;
                 break;
             }
@@ -165,39 +174,43 @@ impl<'a, const N: usize> Input<'a, N> {
         Ok(())
     }
 
-    fn parse<const M: usize>(&mut self, command: &Command, env: &[u8; M], env_len: usize, native: bool)
+    fn parse<const M: usize>(&mut self, env: &[u8; M], env_len: usize, native: bool)
         -> Result<ArgMatches, Error> {
+        let command = self.command;
         if env_len > M { return Err(command.root.error(ErrorKind::InvalidLength, env_len, Text::empty())); }
         if let Err(e) = command.validate() { return Err(e); }
         let first = self.word();
         if !native && !command.root.name.matches(self.bytes, &first) {
             return Err(command.root.error(ErrorKind::UnknownCommand, first.start, Text::empty()));
         }
-        let mut id = 0usize;
         let mut flags = command.switches(0);
         let mut path = [0usize; 9];
         let mut result = ArgMatches::new(command.root.name);
         result.levels[0].override_self = command.root.override_self;
         let mut options = true;
         let mut external = false;
+        let mut argument_seen = false;
         while self.cursor < self.len {
             let word = self.word();
             if word.start == self.len { break; }
             if options && matches(self.bytes, &word, b"--") { options = false; continue; }
-            if options {
-                let child = command.find_child(id, self.bytes, &word);
+            let conflict = argument_seen && command.node(self.node).args_conflict;
+            if options && !conflict {
+                let child = command.find_child(self.node, self.bytes, &word);
                 if child != 0 {
-                    id = child;
-                    flags = command.switches(id);
+                    self.node = child;
+                    argument_seen = false;
+                    flags = command.switches(self.node);
                     result.depth += 1;
-                    path[result.depth] = id;
+                    path[result.depth] = self.node;
                     result.levels[result.depth].override_self =
-                        result.levels[result.depth - 1].override_self || command.node(id).override_self;
-                    result.names[result.depth] = command.node(id).name;
+                        result.levels[result.depth - 1].override_self || command.node(self.node).override_self;
+                    result.names[result.depth] = command.node(self.node).name;
                     continue;
                 }
             }
-            let spec = command.node(id);
+            argument_seen = true;
+            let spec = command.node(self.node);
             let hits = &mut result.levels[result.depth];
             let mut i = 0usize;
             while i < spec.len {
@@ -245,7 +258,8 @@ impl<'a, const N: usize> Input<'a, N> {
                         }
                         break;
                     }
-                    let kind = if options && command.has_children(id) {
+                    let kind = if conflict { ErrorKind::ArgumentConflict }
+                    else if options && command.has_children(self.node) {
                         ErrorKind::InvalidSubcommand
                     } else { ErrorKind::UnknownArgument };
                     return Err(spec.error(kind, word.start, Text::read(self.bytes, word.start, word.end)));
@@ -270,7 +284,7 @@ impl<'a, const N: usize> Input<'a, N> {
             level += 1;
         }
         if external {
-            if let Err(e) = result.finish_external(command.node(id)) { return Err(e); }
+            if let Err(e) = result.finish_external(command.node(self.node)) { return Err(e); }
         }
         Ok(result)
     }
@@ -288,8 +302,8 @@ impl Command {
         let mut bytes = [0u8; 16384];
         let mut i = 0usize;
         while i < len { bytes[i] = args.byte(i); i += 1; }
-        let mut input = Input { bytes: &bytes, len, cursor: 0, nul: true };
-        input.parse(self, b"", 0, true)
+        let mut input = Input { command: self, node: 0, bytes: &bytes, len, cursor: 0, nul: true };
+        input.parse(b"", 0, true)
     }
 
     pub fn try_get_matches_from_with_env<const N: usize, const M: usize>(
@@ -302,16 +316,16 @@ impl Command {
         &self, bytes: &[u8; N], len: usize, env: &[u8; M], env_len: usize,
     ) -> Result<ArgMatches, Error> {
         if len > N { return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty())); }
-        let mut input = Input { bytes, len, cursor: 0, nul: false };
-        input.parse(self, env, env_len, false)
+        let mut input = Input { command: self, node: 0, bytes, len, cursor: 0, nul: false };
+        input.parse(env, env_len, false)
     }
 
     pub fn try_get_matches_from_argv_with_env<const N: usize, const M: usize>(
         &self, bytes: &[u8; N], len: usize, env: &[u8; M], env_len: usize,
     ) -> Result<ArgMatches, Error> {
         if len > N { return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty())); }
-        let mut input = Input { bytes, len, cursor: 0, nul: true };
-        input.parse(self, env, env_len, false)
+        let mut input = Input { command: self, node: 0, bytes, len, cursor: 0, nul: true };
+        input.parse(env, env_len, false)
     }
 
     pub fn try_get_matches_from<const N: usize>(&self, bytes: &[u8; N]) -> Result<ArgMatches, Error> {
@@ -322,15 +336,15 @@ impl Command {
         &self, bytes: &[u8; N], len: usize
     ) -> Result<ArgMatches, Error> {
         if len > N { return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty())); }
-        let mut input = Input { bytes, len, cursor: 0, nul: false };
-        input.parse(self, b"", 0, false)
+        let mut input = Input { command: self, node: 0, bytes, len, cursor: 0, nul: false };
+        input.parse(b"", 0, false)
     }
 
     pub fn try_get_matches_from_argv<const N: usize>(
         &self, bytes: &[u8; N], len: usize
     ) -> Result<ArgMatches, Error> {
         if len > N { return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty())); }
-        let mut input = Input { bytes, len, cursor: 0, nul: true };
-        input.parse(self, b"", 0, false)
+        let mut input = Input { command: self, node: 0, bytes, len, cursor: 0, nul: true };
+        input.parse(b"", 0, false)
     }
 }

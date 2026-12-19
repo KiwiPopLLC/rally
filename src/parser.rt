@@ -560,7 +560,7 @@ impl Matches {
                 return Err(spec.error(ErrorKind::ArgumentConflict, self.hits[i].offset, id));
             }
         }
-        let check_groups = !child || !spec.negate_requirements;
+        let check_groups = !child || !(spec.negate_requirements || spec.args_conflict);
         let check_args = check_groups && exclusive == spec.len;
         let mut i = 0usize;
         while i < spec.len {

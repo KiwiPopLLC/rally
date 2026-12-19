@@ -498,3 +498,14 @@ Only parsing is performed. No executable is launched.
 Enable the setting separately on each parent. The external level accepts
 up to 24 values including inherited globals, with 48 bytes per name and
 argument. Values are raw bytes. No OS-string conversion is performed.
+
+### Deciding between arguments and subcommands
+
+`subcommand_precedence_over_arg(true)` lets a recognized child name or
+alias stop a multi-value argument. An attached value such as `--item=run`
+stays a value. With `args_conflicts_with_subcommands(true)`, the first
+explicit argument selects argument parsing for that command. A remaining
+child name can be consumed as a value or positional, otherwise it conflicts.
+Selecting a child directly waives parent requirements. The
+[settings tests](tests/settings.rt) exercise all four combinations against
+Clap's command builder. Rally reports offsets in the original input bytes.
