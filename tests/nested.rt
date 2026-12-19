@@ -19,6 +19,14 @@ fn tools() -> Command {
 }
 
 fn selected(app: &Command) -> u8 {
+    let mut children = app.get_subcommands();
+    match children.next() { Ok(c) => if !c.get_name().is(b"cats") { return 230; }, _ => return 231 }
+    let dogs = match children.next() { Ok(c) => c, _ => return 232 };
+    if !dogs.get_name().is(b"dogs") || !dogs.has_subcommands() { return 233; }
+    if let Ok(_) = children.next() { return 234; }
+    if let Ok(_) = app.find_subcommand(b"show") { return 235; }
+    let history = match dogs.find_subcommand(b"history") { Ok(c) => c, _ => return 236 };
+    if let Err(_) = history.find_subcommand(b"show") { return 237; }
     let m = match app.try_get_matches_from_with_env(b"tool -v dogs -vv show kiwi", b"LIMIT=12") {
         Ok(m) => m, _ => return 180,
     };

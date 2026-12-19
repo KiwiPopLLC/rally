@@ -735,3 +735,49 @@ impl Command {
     pub fn has_subcommands(&self) -> bool { self.len > 0 }
     pub fn get_arguments(&self) -> Arguments<'_> { Arguments { command: self, index: 0 } }
 }
+
+/// A borrowed view into a command tree. IDs are private and remain valid
+/// while the command is borrowed.
+#[derive(Copy, Drop)]
+pub struct Subcommand<'a> { tree: &'a Command, id: usize }
+
+#[derive(Drop)]
+pub struct Subcommands<'a> { tree: &'a Command, parent: usize, index: usize }
+
+impl<'a> Subcommands<'a> {
+    pub fn next(&mut self) -> Result<Subcommand<'a>, crate::parser::Missing> {
+        while self.index < self.tree.len {
+            let i = self.index;
+            self.index += 1;
+            if self.tree.children[i].parent == self.parent {
+                return Ok(Subcommand { tree: self.tree, id: i + 1 });
+            }
+        }
+        Err(crate::parser::Missing {})
+    }
+}
+
+impl<'a> Subcommand<'a> {
+    pub fn get_name(&self) -> &'a Text { &self.tree.node(self.id).name }
+    pub fn has_subcommands(&self) -> bool { self.tree.has_children(self.id) }
+    pub fn get_subcommands(&self) -> Subcommands<'a> {
+        Subcommands { tree: self.tree, parent: self.id, index: 0 }
+    }
+    pub fn find_subcommand<const N: usize>(&self, name: &[u8; N]) -> Result<Subcommand<'a>, crate::parser::Missing> {
+        let mut iter = self.get_subcommands();
+        while let Ok(child) = iter.next() {
+            if child.get_name().is(name) { return Ok(child); }
+        }
+        Err(crate::parser::Missing {})
+    }
+}
+
+impl Command {
+    pub fn get_subcommands(&self) -> Subcommands<'_> {
+        Subcommands { tree: self, parent: 0, index: 0 }
+    }
+    pub fn find_subcommand<const N: usize>(&self, name: &[u8; N]) -> Result<Subcommand<'_>, crate::parser::Missing> {
+        let root = Subcommand { tree: self, id: 0 };
+        root.find_subcommand(name)
+    }
+}

@@ -289,3 +289,5 @@ Arguments accept up to four long aliases and four short aliases. Use `alias`, `v
 `get_many` supports `len` and `next_back`. `indices_of` returns explicit command-line byte offsets in both directions. These use the same byte coordinates as `index_of` and exclude environment values and defaults.
 
 Apply `Arg::require_equals(true)` to a value option to require `--name=value` or `-n=value`. Separated and directly attached forms return `ErrorKind::NoEquals` at the flag offset.
+
+Use `Command::get_subcommands()` to iterate immediate children in declaration order. `find_subcommand` searches one level at a time. Each borrowed `Subcommand` view supports `get_name`, `has_subcommands`, `get_subcommands` and `find_subcommand` without copying the tree.
