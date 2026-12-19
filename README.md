@@ -365,7 +365,7 @@ Arguments accept up to four long aliases and four short aliases. Use `alias`, `v
 
 `get_many` supports `len` and `next_back`. `indices_of` returns explicit command-line byte offsets in both directions. These use the same byte coordinates as `index_of` and exclude environment values and defaults.
 
-Apply `Arg::require_equals(true)` to a value option to require `--name=value` or `-n=value`. Separated and directly attached forms return `ErrorKind::NoEquals` at the flag offset.
+Apply `Arg::require_equals(true)` to a value option to require `--name=value` or `-n=value`. For required values, separated and directly attached forms return `ErrorKind::NoEquals` at the flag offset.
 
 Use `Command::get_subcommands()` to iterate immediate children in declaration order. `find_subcommand` searches one level at a time. Each borrowed `Subcommand` view supports `get_name`, `has_subcommands`, `get_subcommands` and `find_subcommand` without copying the tree.
 
@@ -428,6 +428,18 @@ propagate before environment and default handling. A global option
 declared by `build` stays out of the root and sibling matches.
 
 ### Multiple words per argument
+
+For an option with an optional value, use
+`Arg::new(b"color").long(b"color").num_args_range(0, 1).require_equals(true).default_value(b"auto").default_missing_value(b"always")`.
+Omitting the option selects `auto`. A bare `--color` selects `always`
+with command-line provenance. `--color=` supplies an empty string.
+Without `require_equals`, a following value can also be a separate word.
+
+Missing-value defaults use the configured delimiter and parser on each
+occurrence. Their byte offsets point to the option. Without a missing-value
+default a bare option still satisfies presence checks and contributes an
+empty group to `get_occurrences`. Each empty group uses one of the 24
+match slots. Zero minimum arity is supported for named value options.
 
 Use `Arg::num_args(2)` for exactly two words or `num_args_range(2, 4)`
 for two through four. These bounds apply per command-line occurrence.

@@ -84,13 +84,24 @@ impl<'a, const N: usize> Input<'a, N> {
 
     fn value(&mut self, spec: &Spec, arg: &Arg, hits: &mut Matches, token: &Word, from: usize) -> Result<(), Error> {
         if arg.equals && (from == token.end || self.bytes[from] != b'=') {
+            if arg.min_words == 0 { return hits.missing(spec, arg, token.start); }
             return Err(spec.error(ErrorKind::NoEquals, token.start, arg.id));
         }
         let value = if from < token.end {
             let start = if self.bytes[from] == b'=' { from + 1 } else { from };
             Word { start, end: token.end }
         } else {
+            let saved = self.cursor;
             let word = self.word();
+            if arg.min_words == 0 {
+                if word.start == self.len || self.boundary(arg, &word) || self.starts_child(spec, &word) {
+                    self.cursor = saved;
+                    return hits.missing(spec, arg, token.start);
+                }
+                if arg.terminator.len != 0 && arg.terminator.matches(self.bytes, &word) {
+                    return hits.missing(spec, arg, token.start);
+                }
+            }
             if self.starts_child(spec, &word) {
                 return Err(spec.error(ErrorKind::InvalidValue, token.start, arg.id));
             }
@@ -230,7 +241,14 @@ impl<'a, const N: usize> Input<'a, N> {
                 return Err(spec.error(ErrorKind::UnknownArgument, j, Text::read(self.bytes, j, j + 1)));
             }
             let arg = &spec.args[i];
-            if arg.action.takes_values() { return self.value(spec, arg, hits, token, j + 1); }
+            if arg.action.takes_values() {
+                if arg.min_words == 0 && arg.equals && j + 1 < token.end && self.bytes[j + 1] != b'=' {
+                    if let Err(e) = hits.missing(spec, arg, j) { return Err(e); }
+                    j += 1;
+                    continue;
+                }
+                return self.value(spec, arg, hits, token, j + 1);
+            }
             if let Err(e) = hits.flag(spec, arg, j, false) { return Err(e); }
             j += 1;
         }

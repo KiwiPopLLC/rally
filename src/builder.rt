@@ -216,6 +216,7 @@ pub struct Arg {
     pub(crate) env: Text,
     pub(crate) default: Text,
     pub(crate) has_default: bool,
+    pub(crate) missing: DefaultValue,
     pub(crate) delimiter: u8,
     pub(crate) min_words: usize,
     pub(crate) max_words: usize,
@@ -247,7 +248,7 @@ impl Arg {
             exclusive: false, shared: false, inherited: false, parser: ValueParser::String, required: false, conflict: [Text::empty(); 4],
             conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
             condition_count: 0,
-            dependency: [Text::empty(); 4], env: Text::empty(), default: Text::empty(), has_default: false,
+            dependency: [Text::empty(); 4], env: Text::empty(), default: Text::empty(), has_default: false, missing: DefaultValue::None,
             min_words: 1, max_words: 1, delimiter: 0, hidden: false, hide_default: false, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), long_help: Text::empty(), hide_short: false, hide_long: false, valid: true,
         }
     }
@@ -433,6 +434,11 @@ impl Arg {
             ArgPredicate::IsPresent => self.condition(Trigger::DefaultIf(true, default), Text::from(id), Text::empty()),
             ArgPredicate::Equals(key) => self.condition(Trigger::DefaultIf(false, default), Text::from(id), key),
         }
+    }
+
+    pub fn default_missing_value<const N: usize>(mut self, value: &[u8; N]) -> Arg {
+        self.missing = DefaultValue::Some(Text::from(value));
+        self
     }
 
     pub fn default_value<const N: usize>(mut self, value: &[u8; N]) -> Arg {
@@ -626,7 +632,11 @@ impl Arg {
         if self.shared && (self.required || self.positional()) { return false; }
         if !self.valid || !self.id.label() || !self.value_name.label()
             || !self.default.valid || !self.help.valid || !self.long_help.valid { return false; }
-        if self.min_words == 0 || self.min_words > self.max_words || self.max_words > 24 { return false; }
+        if self.min_words == 0 && (self.positional() || !self.action.takes_values()) { return false; }
+        if let DefaultValue::Some(value) = self.missing {
+            if !value.valid() || self.positional() || !self.action.takes_values() { return false; }
+        }
+        if self.max_words == 0 || self.min_words > self.max_words || self.max_words > 24 { return false; }
         if self.max_words > 1 && !self.action.takes_values() { return false; }
         if self.min_words > 1 && self.equals { return false; }
         if self.equals && (self.positional() || !self.action.takes_values()) { return false; }
@@ -671,16 +681,21 @@ impl Arg {
             self.long.write(out);
         }
         if self.action.takes_values() {
-            if !self.positional() { out.byte(if self.equals { b'=' } else { b' ' }); }
+            if self.min_words == 0 {
+                if !self.equals { out.byte(b' '); }
+                out.byte(b'[');
+                if self.equals { out.byte(b'='); }
+            } else if !self.positional() { out.byte(if self.equals { b'=' } else { b' ' }); }
             let mut i = 0usize;
-            while i < self.min_words {
+            while i == 0 || i < self.min_words {
                 if i != 0 { out.byte(b' '); }
                 out.byte(b'<');
                 self.value_name.write(out);
                 out.byte(b'>');
                 i += 1;
             }
-            if self.min_words < self.max_words { out.text(b"..."); }
+            if i < self.max_words { out.text(b"..."); }
+            if self.min_words == 0 { out.byte(b']'); }
         }
         if let ArgAction::Append = self.action { if self.min_words == self.max_words { out.text(b"..."); } }
         if let ArgAction::Count = self.action { out.text(b"..."); }
@@ -991,6 +1006,9 @@ impl Spec {
             let invalid = self.error(ErrorKind::InvalidDefinition, 0, arg.id);
             if let ArgAction::Version = arg.action { if !flags.has_version { return Err(invalid); } }
             if !arg.valid_arg() || (arg.has_default && arg.required) { return Err(invalid); }
+            if let DefaultValue::Some(value) = arg.missing {
+                if let Err(e) = crate::parser::validate_value(self, arg, &value) { return Err(e); }
+            }
             if arg.has_default {
                 if let Err(e) = crate::parser::validate_default(self, arg) { return Err(e); }
             }

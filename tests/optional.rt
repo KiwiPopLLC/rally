@@ -1,0 +1,61 @@
+use rally::{Arg, ArgAction, Value, ValueParser, ValueSource};
+use rally::builder::Command;
+use rally::error::{Error, ErrorKind};
+
+pub fn run() -> u8 {
+    let color = Arg::new(b"color").short(b'c').long(b"color").num_args_range(0, 1)
+        .default_value(b"auto").default_missing_value(b"always").require_equals(true);
+    let verbose = Arg::new(b"verbose").short(b'v').action(ArgAction::SetTrue);
+    let cmd = Command::new(b"t").arg(color).arg(verbose);
+    let absent = match cmd.try_get_matches_from(b"t") { Ok(m) => m, _ => return 201 };
+    match absent.get_one(b"color") { Ok(Value::Text(t)) => if !t.is(b"auto") { return 202; }, _ => return 203 }
+    match absent.value_source(b"color") { Ok(ValueSource::DefaultValue) => {}, _ => return 204 }
+    let bare = match cmd.try_get_matches_from(b"t --color -v") { Ok(m) => m, _ => return 205 };
+    match bare.get_one(b"color") { Ok(Value::Text(t)) => if !t.is(b"always") { return 206; }, _ => return 207 }
+    match bare.value_source(b"color") { Ok(ValueSource::CommandLine) => {}, _ => return 208 }
+    match bare.index_of(b"color") { Ok(2) => {}, _ => return 209 }
+    if !bare.get_flag(b"verbose") { return 210; }
+    let empty = match cmd.try_get_matches_from(b"t --color=") { Ok(m) => m, _ => return 211 };
+    match empty.get_one(b"color") { Ok(Value::Text(t)) => if !t.is(b"") { return 212; }, _ => return 213 }
+    match cmd.try_get_matches_from(b"t -c -c") {
+        Err(Error { kind: ErrorKind::ArgumentConflict, .. }) => {}, _ => return 214,
+    }
+    let multi = Command::new(b"t").arg(color.action(ArgAction::Append)).arg(verbose);
+    let m = match multi.try_get_matches_from(b"t -cv -c=no -c") { Ok(m) => m, _ => return 215 };
+    let mut values = match m.get_raw(b"color") { Ok(v) => v, _ => return 216 };
+    if !m.get_flag(b"verbose") || values.len() != 3 { return 217; }
+    match values.next() { Ok(t) => if !t.is(b"always") { return 218; }, _ => return 219 }
+    match values.next() { Ok(t) => if !t.is(b"no") { return 220; }, _ => return 221 }
+    match values.next() { Ok(t) => if !t.is(b"always") { return 222; }, _ => return 223 }
+    let numeric = Arg::new(b"n").short(b'n').num_args_range(0, 3).value_delimiter(b',')
+        .value_parser(ValueParser::range(1, 9)).default_missing_value(b"3,4");
+    let pair = Command::new(b"t").arg(numeric);
+    let nums = match pair.try_get_matches_from(b"t -n") { Ok(m) => m, _ => return 224 };
+    let mut vals = nums.get_many(b"n");
+    match vals.next() { Ok(Value::U32(3)) => {}, _ => return 225 }
+    match vals.next() { Ok(Value::U32(4)) => {}, _ => return 226 }
+    if let Ok(_) = Command::new(b"t").arg(numeric.default_missing_value(b"0")).validate() { return 227; }
+    vacant()
+}
+
+fn vacant() -> u8 {
+    let cmd = Command::new(b"t").arg(Arg::new(b"opt").short(b'o').action(ArgAction::Append)
+        .num_args_range(0, 1).default_value(b"fallback"))
+        .arg(Arg::new(b"v").short(b'v').action(ArgAction::SetTrue));
+    let bare = match cmd.try_get_matches_from(b"t -o -v") { Ok(m) => m, _ => return 228 };
+    if !bare.contains_id(b"opt") || !bare.get_flag(b"v") || bare.get_many(b"opt").len() != 0 { return 229; }
+    if let Ok(_) = bare.get_one(b"opt") { return 230; }
+    match bare.indices_of(b"opt") { Ok(indices) => if indices.len() != 0 { return 231; }, _ => return 232 }
+    let mut m = match cmd.try_get_matches_from(b"t -o -o x -v -o") { Ok(m) => m, _ => return 233 };
+    match m.get_one(b"opt") { Ok(Value::Text(t)) => if !t.is(b"x") { return 234; }, _ => return 235 }
+    let mut groups = m.get_occurrences(b"opt");
+    if groups.len() != 3 { return 236; }
+    match groups.next() { Ok(v) => if v.len() != 0 { return 237; }, _ => return 238 }
+    match groups.next_back() { Ok(v) => if v.len() != 0 { return 239; }, _ => return 240 }
+    match groups.next() { Ok(v) => if v.len() != 1 { return 241; }, _ => return 242 }
+    let mut owned = match m.remove_occurrences(b"opt") { Ok(g) => g, _ => return 243 };
+    if m.contains_id(b"opt") || !m.get_flag(b"v") || owned.len() != 3 { return 244; }
+    match owned.next() { Ok(v) => if v.len() != 0 { return 245; }, _ => return 246 }
+    match owned.next() { Ok(v) => if v.len() != 1 { return 247; }, _ => return 248 }
+    0
+}

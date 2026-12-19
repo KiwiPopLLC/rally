@@ -13,7 +13,7 @@ pub enum ValueSource { CommandLine, EnvVariable, DefaultValue }
 pub struct Missing {}
 
 #[derive(Copy, Drop)]
-struct Hit { prior_count: bool, rank: u8, fold_case: bool, raw: Text, first: bool, id: Text, value: Value, source: ValueSource, offset: usize }
+struct Hit { vacant: bool, prior_count: bool, rank: u8, fold_case: bool, raw: Text, first: bool, id: Text, value: Value, source: ValueSource, offset: usize }
 
 #[derive(Copy, Drop)]
 pub struct Matches { empty_id: Text, pub(crate) external: bool, pub(crate) override_self: bool, hits: [Hit; 120], len: usize }
@@ -26,7 +26,7 @@ impl<'a> Values<'a> {
         let mut i = self.index;
         let mut n = 0usize;
         while i < self.back {
-            if self.key.same(&self.matches.hits[i].id) { n += 1; }
+            if !self.matches.hits[i].vacant && self.key.same(&self.matches.hits[i].id) { n += 1; }
             i += 1;
         }
         n
@@ -36,7 +36,7 @@ impl<'a> Values<'a> {
         while self.index < self.back {
             self.back -= 1;
             let hit = &self.matches.hits[self.back];
-            if self.key.same(&hit.id) { return Ok(hit); }
+            if !hit.vacant && self.key.same(&hit.id) { return Ok(hit); }
         }
         Err(Missing {})
     }
@@ -45,7 +45,7 @@ impl<'a> Values<'a> {
         while self.index < self.back {
             let i = self.index;
             self.index += 1;
-            if self.key.same(&self.matches.hits[i].id) { return Ok(&self.matches.hits[i]); }
+            if !self.matches.hits[i].vacant && self.key.same(&self.matches.hits[i].id) { return Ok(&self.matches.hits[i]); }
         }
         Err(Missing {})
     }
@@ -209,30 +209,39 @@ impl ArgMatches {
 
 impl Matches {
     fn new() -> Matches {
-        let empty = Hit { prior_count: false, rank: 0, fold_case: false, raw: Text::empty(), first: true, id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
+        let empty = Hit { vacant: false, prior_count: false, rank: 0, fold_case: false, raw: Text::empty(), first: true, id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
         Matches { empty_id: Text::empty(), external: false, override_self: false, hits: [empty; 120], len: 0 }
     }
 
     pub(crate) fn forward(&mut self, spec: &Spec, value: Text, offset: usize) -> Result<(), Error> {
         if !value.valid() { return Err(spec.error(ErrorKind::TooLong, offset, Text::empty())); }
         if self.len >= 24 { return Err(spec.error(ErrorKind::TooManyValues, offset, Text::empty())); }
-        self.hits[self.len] = Hit { prior_count: false, rank: 0, fold_case: false, raw: value, first: self.len == 0,
+        self.hits[self.len] = Hit { vacant: false, prior_count: false, rank: 0, fold_case: false, raw: value, first: self.len == 0,
             id: Text::empty(), value: Value::Text(value), source: ValueSource::CommandLine, offset };
         self.len += 1;
         Ok(())
     }
 
     pub(crate) fn find(&self, id: &Text) -> Result<usize, Missing> {
+        self.find_hit(id, false)
+    }
+
+    fn first_value(&self, id: &Text) -> Result<usize, Missing> {
+        self.find_hit(id, true)
+    }
+
+    fn find_hit(&self, id: &Text, require_value: bool) -> Result<usize, Missing> {
         let mut i = 0usize;
         while i < self.len {
-            if !self.hits[i].prior_count && self.hits[i].id.same(id) { return Ok(i); }
+            let hit = &self.hits[i];
+            if (!require_value || !hit.vacant) && !hit.prior_count && hit.id.same(id) { return Ok(i); }
             i += 1;
         }
         Err(Missing {})
     }
 
     pub(crate) fn lookup(&self, id: &Text) -> Result<(&Value, usize), Missing> {
-        match self.find(id) {
+        match self.first_value(id) {
             Ok(i) => Ok((&self.hits[i].value, self.hits[i].offset)),
             Err(e) => Err(e),
         }
@@ -251,7 +260,7 @@ impl Matches {
     }
 
     pub fn get_one<const N: usize>(&self, id: &[u8; N]) -> Result<&Value, Missing> {
-        match self.find(&Text::from(id)) {
+        match self.first_value(&Text::from(id)) {
             Ok(i) => Ok(&self.hits[i].value),
             Err(e) => Err(e),
         }
@@ -270,7 +279,7 @@ impl Matches {
     }
 
     pub fn index_of<const N: usize>(&self, id: &[u8; N]) -> Result<usize, Missing> {
-        if let Ok(i) = self.find(&Text::from(id)) {
+        if let Ok(i) = self.first_value(&Text::from(id)) {
             if self.hits[i].rank % 2 == 1 { return Err(Missing {}); }
             if let ValueSource::CommandLine = self.hits[i].source { return Ok(self.hits[i].offset); }
         }
@@ -287,7 +296,7 @@ impl Matches {
 
     fn insert(&mut self, spec: &Spec, arg: &Arg, offset: usize, value: Value, source: ValueSource) -> Result<(), Error> {
         if self.len >= 24 { return Err(spec.error(ErrorKind::TooManyValues, offset, arg.id)); }
-        self.hits[self.len] = Hit { prior_count: false, rank: 0, fold_case: arg.fold_case, raw: spelling(value), first: true, id: arg.id, value, source, offset };
+        self.hits[self.len] = Hit { vacant: false, prior_count: false, rank: 0, fold_case: arg.fold_case, raw: spelling(value), first: true, id: arg.id, value, source, offset };
         self.len += 1;
         Ok(())
     }
@@ -365,16 +374,42 @@ impl Matches {
         self.insert(spec, arg, offset, value, ValueSource::CommandLine)
     }
 
+    // Preserve an empty occurrence for presence, conflicts and grouped
+    // iteration. Flat iterators only see values actually supplied or inferred.
+    pub(crate) fn missing(&mut self, spec: &Spec, arg: &Arg, offset: usize) -> Result<(), Error> {
+        if let Err(e) = self.begin(spec, arg, offset, ValueSource::CommandLine) { return Err(e); }
+        if let DefaultValue::Some(value) = arg.missing {
+            let start = self.len;
+            let word = Word { start: 0, end: value.len };
+            if let Err(e) = self.add_word(spec, arg, &value.bytes, &word, ValueSource::CommandLine, true) {
+                return Err(spec.error(e.kind, offset, arg.id));
+            }
+            let mut i = start;
+            while i < self.len { self.hits[i].offset = offset; i += 1; }
+        } else {
+            if let Err(e) = self.insert(spec, arg, offset, Value::Bool(false), ValueSource::CommandLine) {
+                return Err(e);
+            }
+            self.hits[self.len - 1].vacant = true;
+        }
+        Ok(())
+    }
+
     pub(crate) fn values<const N: usize>(
         &mut self, spec: &Spec, arg: &Arg, input: &[u8; N], word: &Word, source: ValueSource
     ) -> Result<(), Error> {
+        if let Err(e) = self.begin(spec, arg, word.start, source) { return Err(e); }
+        self.add_word(spec, arg, input, word, source, true)
+    }
+
+    fn begin(&mut self, spec: &Spec, arg: &Arg, offset: usize, source: ValueSource) -> Result<(), Error> {
         if let ValueSource::CommandLine = source { self.resolve_overrides(spec, arg); }
         if let ArgAction::Set = arg.action {
             if self.explicit(&arg.id) {
-                return Err(spec.error(ErrorKind::ArgumentConflict, word.start, arg.id));
+                return Err(spec.error(ErrorKind::ArgumentConflict, offset, arg.id));
             }
         }
-        self.add_word(spec, arg, input, word, source, true)
+        Ok(())
     }
 
     pub(crate) fn add_word<const N: usize>(
@@ -491,7 +526,7 @@ impl Matches {
             let hit = &self.hits[i];
             i += 1;
             if let ValueSource::DefaultValue = hit.source { continue; }
-            if id.same(&hit.id) && value.compare(&hit.raw, hit.fold_case) { return true; }
+            if !hit.vacant && id.same(&hit.id) && value.compare(&hit.raw, hit.fold_case) { return true; }
         }
         false
     }
@@ -506,7 +541,7 @@ impl Matches {
                 let mut j = 0usize;
                 while j < self.len {
                     let hit = &self.hits[j];
-                    if hit.id.same(&c.id) && (present || hit.raw.same(&c.value)) { return default; }
+                    if hit.id.same(&c.id) && (present || (!hit.vacant && hit.raw.same(&c.value))) { return default; }
                     j += 1;
                 }
             }
@@ -644,7 +679,7 @@ impl Matches {
                         return Err(spec.error(ErrorKind::ArgumentConflict, hit.offset, hit.id));
                     }
                     chosen = hit.id;
-                    self.hits[self.len] = Hit { prior_count: false, rank: hit.rank + 1, fold_case: false, raw: hit.id, first: true, id: g.id, value: Value::Text(hit.id),
+                    self.hits[self.len] = Hit { vacant: false, prior_count: false, rank: hit.rank + 1, fold_case: false, raw: hit.id, first: true, id: g.id, value: Value::Text(hit.id),
                         source: hit.source, offset: hit.offset };
                     self.len += 1;
                 }
@@ -798,17 +833,21 @@ impl Matches {
             starts: [0usize; 25], front: 0, back: 0,
         };
         let mut i = 0usize;
+        let mut removed = 0usize;
         while i < self.len {
             let hit = self.hits[i];
             if hit.id.same(&key) {
+                removed += 1;
                 if hit.first {
                     out.starts[out.back] = out.values.back;
                     out.back += 1;
                 }
-                out.values.values[out.values.back] = hit.value;
-                out.values.back += 1;
+                if !hit.vacant {
+                    out.values.values[out.values.back] = hit.value;
+                    out.values.back += 1;
+                }
             } else {
-                self.hits[i - out.values.back] = hit;
+                self.hits[i - removed] = hit;
             }
             i += 1;
         }
@@ -818,7 +857,7 @@ impl Matches {
         }
         if out.back == 0 { return Err(Missing {}); }
         out.starts[out.back] = out.values.back;
-        self.len -= out.values.back;
+        self.len -= removed;
         Ok(out)
     }
 
@@ -862,7 +901,7 @@ impl Matches {
         let mut i = 0usize;
         while i < self.len {
             let hit = &self.hits[i];
-            if hit.id.is(id) {
+            if !hit.vacant && hit.id.is(id) {
                 if hit.rank % 2 == 1 { return Ok(indices); }
                 if let ValueSource::CommandLine = hit.source {
                     indices.offsets[indices.back] = hit.offset;
@@ -872,7 +911,12 @@ impl Matches {
             i += 1;
         }
         if N == 0 && self.external { return Ok(indices); }
-        if indices.back == 0 { return Err(Missing {}); }
+        if indices.back == 0 {
+            if let Ok(i) = self.find(&Text::from(id)) {
+                if self.hits[i].vacant { return Ok(indices); }
+            }
+            return Err(Missing {});
+        }
         Ok(indices)
     }
 }
