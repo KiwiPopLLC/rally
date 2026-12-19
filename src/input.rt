@@ -259,7 +259,7 @@ impl<'a, const N: usize> Input<'a, N> {
         -> Result<ArgMatches, Error> {
         let command = self.command;
         if env_len > M { return Err(command.root.error(ErrorKind::InvalidLength, env_len, Text::empty())); }
-        if let Err(e) = command.validate() { return Err(e); }
+        if let Err(e) = command.validate_definition(false) { return Err(e); }
         let first = self.word();
         if !native && !command.root.name.matches(self.bytes, &first) {
             return Err(command.root.error(ErrorKind::UnknownCommand, first.start, Text::empty()));

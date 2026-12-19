@@ -88,6 +88,53 @@ fn separate<const N: usize>(line: &mut Line<N>, long: bool, indent: bool) {
 }
 
 impl Arg {
+    fn detailed_choices(&self) -> bool {
+        if self.hide_choices { return false; }
+        let mut items = self.get_possible_values();
+        while let Ok(value) = items.next_value() {
+            if !value.is_hide_set() {
+                if let Ok(_) = value.get_help() { return true; }
+            }
+        }
+        false
+    }
+
+    fn choice_help<const N: usize>(&self, line: &mut Line<N>, terminal: usize) {
+        let mut entries = self.get_possible_values();
+        let mut width = 0usize;
+        while let Ok(v) = entries.next_value() {
+            if !v.is_hide_set() && v.get_name().len > width { width = v.get_name().len; }
+        }
+        let message = self.description_text(true);
+        if message.len > 0 {
+            let mut raw = Line::<48>::new();
+            expanded(&mut raw, message);
+            wrapped(line, &raw.buf, raw.len, terminal, 10);
+            line.text(b"\n\n          ");
+        }
+        line.text(b"Possible values:");
+        let mut items = self.get_possible_values();
+        while let Ok(v) = items.next_value() {
+            if v.is_hide_set() { continue; }
+            line.text(b"\n          - ");
+            let mut raw = Line::<100>::new();
+            v.get_name().write(&mut raw);
+            if let Ok(help) = v.get_help() {
+                raw.text(b": ");
+                pad(&mut raw, width - v.get_name().len);
+                expanded(&mut raw, help);
+            }
+            wrapped(line, &raw.buf, raw.len, terminal, 12);
+        }
+        let mut specs = Line::<2048>::new();
+        self.template_description(&mut specs, true, &Text::empty(), terminal == 0);
+        if specs.full { line.full = true; return; }
+        if specs.len > 0 {
+            line.text(b"\n          \n          ");
+            wrapped(line, &specs.buf, specs.len, terminal, 10);
+        }
+    }
+
     fn annotations(&self) -> bool {
         (self.env.len > 0 && !self.hide_environment) ||
         (!self.default.is_empty() && !self.hide_default) ||
@@ -122,12 +169,15 @@ impl Arg {
             prior = true;
         }
         let mut choices = self.get_possible_values();
-        if !self.hide_choices && !choices.is_empty() {
+        if !self.hide_choices && !choices.is_empty() && !(long && self.detailed_choices()) {
             if prior { separate(line, long, indent); }
             line.text(b"[possible values: ");
-            while let Ok(choice) = choices.next() {
-                super::write_default(line, &choice);
-                if !choices.is_empty() { line.text(b", "); }
+            let mut first = true;
+            while let Ok(choice) = choices.next_value() {
+                if choice.is_hide_set() { continue; }
+                if !first { line.text(b", "); }
+                super::write_default(line, choice.get_name());
+                first = false;
             }
             line.byte(b']');
         }
@@ -447,7 +497,7 @@ impl Command {
         let mut i = 0usize;
         while i < spec.len {
             let a = &spec.args[i];
-            if !a.hidden && (a.long_help.len > 0 || a.hide_short || a.hide_long) { return true; }
+            if !a.hidden && (a.long_help.len > 0 || a.hide_short || a.hide_long || a.detailed_choices()) { return true; }
             i += 1;
         }
         false
@@ -545,6 +595,10 @@ impl Command {
         let n = line.len - start;
         if next_line { line.byte(10); pad(line, 10); }
         else if n < width + 2 { pad(line, width + 2 - n); }
+        if long && !commands && index < 8 {
+            let arg = &self.node(id).args[index];
+            if arg.detailed_choices() { arg.choice_help(line, terminal); return; }
+        }
         let mut text = Line::<2048>::new();
         self.description(id, index, commands, long, terminal, &mut text);
         if text.full { line.full = true; return; }

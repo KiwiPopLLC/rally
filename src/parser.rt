@@ -658,7 +658,7 @@ impl Matches {
                 let values = self.default_for(arg);
                 if !values.is_empty() {
                     if let Err(e) = self.add_defaults(spec, arg, &values, ValueSource::DefaultValue) {
-                        return Err(spec.error(ErrorKind::InvalidDefinition, e.offset, arg.id));
+                        return Err(e);
                     }
                     i += 1;
                     continue;
@@ -791,6 +791,13 @@ fn parse<const N: usize>(
         ValueParser::Bool => {
             if text.is(b"true") || text.is(b"1") { return Ok(Value::Bool(true)); }
             if text.is(b"false") || text.is(b"0") { return Ok(Value::Bool(false)); }
+            Err(spec.error(ErrorKind::InvalidValue, start, arg.id))
+        },
+        ValueParser::Choices(table) => {
+            let mut options = table.possible_values();
+            while let Ok(choice) = options.next_value() {
+                if choice.accepts(&text, arg.fold_case) { return Ok(Value::Text(text)); }
+            }
             Err(spec.error(ErrorKind::InvalidValue, start, arg.id))
         },
         ValueParser::OneOf(choices) => {

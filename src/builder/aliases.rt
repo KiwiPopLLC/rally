@@ -14,6 +14,10 @@ pub struct Aliases<T> {
 enum Selection { Hidden, Visible, All }
 
 impl<T: Copy + Drop> Aliases<T> {
+    pub(super) fn all(primary: T, values: &[T; 6], count: usize) -> Self {
+        Self::select(primary, true, values, &[false; 6], count, Selection::All)
+    }
+
     fn select(primary: T, include: bool, values: &[T; 6], visible: &[bool; 6],
         count: usize, selection: Selection) -> Self {
         let mut list = Aliases { values: [primary; 7], front: 0, back: if include { 1 } else { 0 } };

@@ -138,6 +138,40 @@ show names only. Use `hide_env(true)`, `hide_default_value(true)` and
 These settings preserve parsing and validation.
 See [basic help tests](tests/basic_help.rt).
 
+### Choices with aliases and help
+
+```rattle
+use rally::{Arg, PossibleValue, ValueParser};
+
+fn mode() -> Arg {
+    let choices = [
+        PossibleValue::new(b"fast").alias(b"quick").help(b"Run quickly"),
+        PossibleValue::new(b"very slow"),
+        PossibleValue::new(b"safe").alias(b"test").hide(true),
+    ];
+    Arg::new(b"mode").long(b"mode").ignore_case(true)
+        .value_parser(ValueParser::possible_values(&choices))
+}
+```
+
+`--mode QUICK` returns the original text `QUICK`. Aliases and hidden
+choices are accepted without appearing in the choice list. Short help
+lists visible names. When a visible choice has a description, long help
+prints a separate list with aligned descriptions. The iterator from
+`get_possible_values()` includes hidden choices. Use `next_value()` to
+read metadata and `get_name_and_aliases()` to inspect every spelling.
+See [the tests](tests/basic_help.rt) for iteration and capacity checks.
+
+Exhaustive matches on `ValueParser` must handle the new `Choices` variant.
+Each name, alias and description holds up to 48 bytes. A choice has
+room for six aliases. The table for one argument holds 256 bytes,
+including four bytes per choice and one extra byte per alias in addition
+to the text. `validate()` rejects an empty or overflowing table and
+checks all declared defaults. During parsing only the selected source
+is converted. A valid explicit argument or environment value can
+override an invalid default. An invalid selected choice returns
+`InvalidValue`.
+
 ## Nested commands
 
 ```rattle
