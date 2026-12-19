@@ -175,6 +175,16 @@ fn definitions(spec: &Command) -> u8 {
 }
 
 pub fn run() -> u8 {
+    let arg = Arg::new(b"debug").long(b"debug").alias(b"log").visible_alias(b"trace")
+        .short(b'd').short_alias(b'D').action(ArgAction::Count);
+    let aliases = Command::new(b"app").arg(arg);
+    match aliases.try_get_matches_from(b"app --log -Dd --trace") {
+        Ok(m) => if m.get_count(b"debug") != 4 || m.contains_id(b"log") { return 236; },
+        Err(_) => return 237,
+    }
+    if let Ok(_) = aliases.arg(Arg::new(b"other").long(b"log")).validate() { return 238; }
+    if let Ok(_) = Command::new(b"app").arg(arg.short_alias(b'h')).validate() { return 239; }
+
     let command = app();
     let parsed = options(&command);
     if parsed != 0 { return parsed; }

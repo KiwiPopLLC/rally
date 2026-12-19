@@ -53,10 +53,11 @@ impl<'a, const N: usize> Input<'a, N> {
         if end == token.end && spec.version.len != 0 && matches(self.bytes, &word, b"version") {
             return Err(spec.error(ErrorKind::DisplayVersion, token.start, Text::empty()));
         }
+        let name = Text::read(self.bytes, start, end);
         let mut i = 0usize;
         while i < spec.len {
             let arg = &spec.args[i];
-            if arg.long.len > 0 && arg.long.matches(self.bytes, &word) {
+            if arg.has_long(&name) {
                 if arg.action.takes_values() { return self.value(spec, arg, hits, token, end); }
                 if end != token.end { return Err(spec.error(ErrorKind::TooManyValues, end, arg.id)); }
                 return hits.flag(spec, arg, token.start);
@@ -73,7 +74,7 @@ impl<'a, const N: usize> Input<'a, N> {
             if flag == b'h' { return Err(spec.error(ErrorKind::DisplayHelp, j, Text::empty())); }
             if spec.version.len > 0 && flag == b'V' { return Err(spec.error(ErrorKind::DisplayVersion, j, Text::empty())); }
             let mut i = 0usize;
-            while i < spec.len && (flag == 0 || spec.args[i].short != flag) { i += 1; }
+            while i < spec.len && !spec.args[i].has_short(flag) { i += 1; }
             if i >= spec.len {
                 return Err(spec.error(ErrorKind::UnknownArgument, j, Text::read(self.bytes, j, j + 1)));
             }

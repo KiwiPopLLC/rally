@@ -283,3 +283,5 @@ argument is a separate argument of length zero.
 | `bad` | `--help` | 13 |
 | Unset | One 17,000-byte argument | 14 |
 | 5,000 zero digits | `file` | 15 |
+
+Arguments accept up to four long aliases and four short aliases. Use `alias`, `visible_alias` or `short_alias` on `Arg`. They all resolve to the original argument ID. Only visible long aliases appear in help. Validation checks aliases for collisions.
