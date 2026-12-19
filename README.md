@@ -312,6 +312,22 @@ Inspect a command with `get_arguments()`, `get_name()`, `get_version()` and
 flags and labels. On mutable matches, `remove_many(id)` takes all values in
 input order. Use `next()`, `next_back()` and `len()` on the owned result.
 `remove_one(id)` removes the argument and returns its first value.
+`remove_occurrences(id)` preserves occurrence boundaries, including
+delimiter-split values. The returned `RemovedOccurrences` owns its data.
+Both the outer iterator and each group support `len`, `next` and
+`next_back`. Missing IDs return `Err(Missing {})`.
+
+`ids()` visits each matched argument and selected group once in insertion
+order, including defaults. `args_present()` checks for an explicit argument
+or group on the current command. Environment values count. Defaults and
+the selection of a child command alone do not. Removing a member leaves
+the selected group available until that ID is also removed.
+
+Use `remove_subcommand()` to take the selected child's name and its own
+`ArgMatches`, including descendants and inherited values. The parent keeps
+its local and global arguments. An external subcommand with no forwarded
+words still has one empty occurrence under the empty ID. See the
+[match tests](tests/matches.rt).
 
 ## Build and test
 
@@ -367,7 +383,11 @@ let cmd = rally::builder::Command::new(b"tool")
 A group accepts at most one distinct member unless `multiple(true)`
 is set. The example requires exactly one source. Look up `source` with
 `get_one` or `get_many` to read the selected member IDs as `Value::Text`.
-Repeated append occurrences contribute separate IDs. A delimiter-split
+Repeated append and count occurrences contribute separate IDs. The
+counter itself has one total at the last occurrence's byte offset.
+Each grouped counter occurrence uses one of the 24 ordinary slots during
+parsing. A selected group has no argument offset, so `indices_of` returns
+an empty iterator and `index_of` returns `Err(Missing {})`. A delimiter-split
 word contributes one. Defaults do not select a member. A selected group
 can require another argument with `requires_arg` or exclude one with
 `conflicts_with`. Groups refer to arguments on the same command only.

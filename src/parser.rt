@@ -13,10 +13,10 @@ pub enum ValueSource { CommandLine, EnvVariable, DefaultValue }
 pub struct Missing {}
 
 #[derive(Copy, Drop)]
-struct Hit { fold_case: bool, raw: Text, first: bool, id: Text, value: Value, source: ValueSource, offset: usize }
+struct Hit { prior_count: bool, rank: u8, fold_case: bool, raw: Text, first: bool, id: Text, value: Value, source: ValueSource, offset: usize }
 
 #[derive(Copy, Drop)]
-pub struct Matches { pub(crate) external: bool, pub(crate) override_self: bool, hits: [Hit; 120], len: usize }
+pub struct Matches { empty_id: Text, pub(crate) external: bool, pub(crate) override_self: bool, hits: [Hit; 120], len: usize }
 
 #[derive(Drop)]
 pub struct Values<'a> { matches: &'a Matches, key: Text, index: usize, back: usize }
@@ -209,14 +209,14 @@ impl ArgMatches {
 
 impl Matches {
     fn new() -> Matches {
-        let empty = Hit { fold_case: false, raw: Text::empty(), first: true, id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
-        Matches { external: false, override_self: false, hits: [empty; 120], len: 0 }
+        let empty = Hit { prior_count: false, rank: 0, fold_case: false, raw: Text::empty(), first: true, id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
+        Matches { empty_id: Text::empty(), external: false, override_self: false, hits: [empty; 120], len: 0 }
     }
 
     pub(crate) fn forward(&mut self, spec: &Spec, value: Text, offset: usize) -> Result<(), Error> {
         if !value.valid() { return Err(spec.error(ErrorKind::TooLong, offset, Text::empty())); }
         if self.len >= 24 { return Err(spec.error(ErrorKind::TooManyValues, offset, Text::empty())); }
-        self.hits[self.len] = Hit { fold_case: false, raw: value, first: self.len == 0,
+        self.hits[self.len] = Hit { prior_count: false, rank: 0, fold_case: false, raw: value, first: self.len == 0,
             id: Text::empty(), value: Value::Text(value), source: ValueSource::CommandLine, offset };
         self.len += 1;
         Ok(())
@@ -225,7 +225,7 @@ impl Matches {
     pub(crate) fn find(&self, id: &Text) -> Result<usize, Missing> {
         let mut i = 0usize;
         while i < self.len {
-            if self.hits[i].id.same(id) { return Ok(i); }
+            if !self.hits[i].prior_count && self.hits[i].id.same(id) { return Ok(i); }
             i += 1;
         }
         Err(Missing {})
@@ -271,6 +271,7 @@ impl Matches {
 
     pub fn index_of<const N: usize>(&self, id: &[u8; N]) -> Result<usize, Missing> {
         if let Ok(i) = self.find(&Text::from(id)) {
+            if self.hits[i].rank % 2 == 1 { return Err(Missing {}); }
             if let ValueSource::CommandLine = self.hits[i].source { return Ok(self.hits[i].offset); }
         }
         Err(Missing {})
@@ -286,7 +287,7 @@ impl Matches {
 
     fn insert(&mut self, spec: &Spec, arg: &Arg, offset: usize, value: Value, source: ValueSource) -> Result<(), Error> {
         if self.len >= 24 { return Err(spec.error(ErrorKind::TooManyValues, offset, arg.id)); }
-        self.hits[self.len] = Hit { fold_case: arg.fold_case, raw: spelling(value), first: true, id: arg.id, value, source, offset };
+        self.hits[self.len] = Hit { prior_count: false, rank: 0, fold_case: arg.fold_case, raw: spelling(value), first: true, id: arg.id, value, source, offset };
         self.len += 1;
         Ok(())
     }
@@ -344,9 +345,13 @@ impl Matches {
             if let ArgAction::Count = arg.action {
                 if let Value::U32(count) = self.hits[i].value {
                     if count == 4294967295 { return Err(spec.error(ErrorKind::TooManyValues, offset, arg.id)); }
-                    self.hits[i].value = Value::U32(count + 1);
-                    self.hits[i].raw = spelling(self.hits[i].value);
-                    return Ok(());
+                    // Clap replaces the counter at its latest position, but
+                    // its groups retain one member ID per occurrence.
+                    let mut group = 0usize;
+                    while group < spec.group_count && !spec.groups[group].has(&arg.id) { group += 1; }
+                    if group < spec.group_count { self.hits[i].prior_count = true; }
+                    else { self.discard(&arg.id); }
+                    return self.insert(spec, arg, offset, Value::U32(count + 1), ValueSource::CommandLine);
                 }
             }
             return Err(spec.error(ErrorKind::ArgumentConflict, offset, arg.id));
@@ -618,7 +623,14 @@ impl Matches {
         }
         // Up to 24 ordinary hits plus one per occurrence for each of
         // four groups. A delimited word contributes only its first value.
+        // Even ranks retain the original argument order after removal.
+        // Odd ranks insert each selected group after its first member.
         let ordinary = self.len;
+        let mut at = 0usize;
+        while at < ordinary {
+            self.hits[at].rank = (2 * at) as u8;
+            at += 1;
+        }
         let mut group = 0usize;
         while group < spec.group_count {
             let g = &spec.groups[group];
@@ -632,7 +644,7 @@ impl Matches {
                         return Err(spec.error(ErrorKind::ArgumentConflict, hit.offset, hit.id));
                     }
                     chosen = hit.id;
-                    self.hits[self.len] = Hit { fold_case: false, raw: hit.id, first: true, id: g.id, value: Value::Text(hit.id),
+                    self.hits[self.len] = Hit { prior_count: false, rank: hit.rank + 1, fold_case: false, raw: hit.id, first: true, id: g.id, value: Value::Text(hit.id),
                         source: hit.source, offset: hit.offset };
                     self.len += 1;
                 }
@@ -651,6 +663,16 @@ impl Matches {
             }
             group += 1;
         }
+        let mut write = 0usize;
+        let mut read = 0usize;
+        while read < self.len {
+            if !self.hits[read].prior_count {
+                if read != write { self.hits[write] = self.hits[read]; }
+                write += 1;
+            }
+            read += 1;
+        }
+        self.len = write;
         Ok(())
     }
 }
@@ -763,22 +785,41 @@ impl RemovedValues {
 
 impl Matches {
     pub fn remove_many<const N: usize>(&mut self, id: &[u8; N]) -> Result<RemovedValues, Missing> {
+        match self.remove_occurrences(id) {
+            Ok(groups) => Ok(groups.values),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn remove_occurrences<const N: usize>(&mut self, id: &[u8; N]) -> Result<RemovedOccurrences, Missing> {
         let key = Text::from(id);
-        let mut removed = RemovedValues { values: [Value::Bool(false); 24], front: 0, back: 0 };
+        let mut out = RemovedOccurrences {
+            values: RemovedValues { values: [Value::Bool(false); 24], front: 0, back: 0 },
+            starts: [0usize; 25], front: 0, back: 0,
+        };
         let mut i = 0usize;
         while i < self.len {
             let hit = self.hits[i];
             if hit.id.same(&key) {
-                removed.values[removed.back] = hit.value;
-                removed.back += 1;
+                if hit.first {
+                    out.starts[out.back] = out.values.back;
+                    out.back += 1;
+                }
+                out.values.values[out.values.back] = hit.value;
+                out.values.back += 1;
             } else {
-                self.hits[i - removed.back] = hit;
+                self.hits[i - out.values.back] = hit;
             }
             i += 1;
         }
-        if removed.back == 0 { return Err(Missing {}); }
-        self.len -= removed.back;
-        Ok(removed)
+        if N == 0 && self.external {
+            self.external = false;
+            if out.back == 0 { out.back = 1; }
+        }
+        if out.back == 0 { return Err(Missing {}); }
+        out.starts[out.back] = out.values.back;
+        self.len -= out.values.back;
+        Ok(out)
     }
 
     pub fn remove_one<const N: usize>(&mut self, id: &[u8; N]) -> Result<Value, Missing> {
@@ -822,6 +863,7 @@ impl Matches {
         while i < self.len {
             let hit = &self.hits[i];
             if hit.id.is(id) {
+                if hit.rank % 2 == 1 { return Ok(indices); }
                 if let ValueSource::CommandLine = hit.source {
                     indices.offsets[indices.back] = hit.offset;
                     indices.back += 1;
@@ -829,6 +871,7 @@ impl Matches {
             }
             i += 1;
         }
+        if N == 0 && self.external { return Ok(indices); }
         if indices.back == 0 { return Err(Missing {}); }
         Ok(indices)
     }
@@ -842,11 +885,28 @@ impl ArgMatches {
 
 /// One group per occurrence, including every delimiter-separated value.
 #[derive(Drop)]
-pub struct Occurrences<'a> { values: Values<'a> }
+pub struct Occurrences<'a> { values: Values<'a>, empty: bool }
 
 impl<'a> Occurrences<'a> {
+    pub fn len(&self) -> usize {
+        if self.empty { return 1; }
+        let v = &self.values;
+        let mut n = 0usize;
+        let mut i = v.index;
+        while i < v.back {
+            let hit = &v.matches.hits[i];
+            if hit.first && v.key.same(&hit.id) { n += 1; }
+            i += 1;
+        }
+        n
+    }
+
     pub fn next(&mut self) -> Result<Values<'a>, Missing> {
         let v = &mut self.values;
+        if self.empty {
+            self.empty = false;
+            return Ok(Values { matches: v.matches, key: v.key, index: 0, back: 0 });
+        }
         while v.index < v.back && !v.key.same(&v.matches.hits[v.index].id) { v.index += 1; }
         if v.index == v.back { return Err(Missing {}); }
         let index = v.index;
@@ -857,6 +917,10 @@ impl<'a> Occurrences<'a> {
 
     pub fn next_back(&mut self) -> Result<Values<'a>, Missing> {
         let v = &mut self.values;
+        if self.empty {
+            self.empty = false;
+            return Ok(Values { matches: v.matches, key: v.key, index: 0, back: 0 });
+        }
         while v.back > v.index && !v.key.same(&v.matches.hits[v.back - 1].id) { v.back -= 1; }
         if v.back == v.index { return Err(Missing {}); }
         let back = v.back;
@@ -868,7 +932,9 @@ impl<'a> Occurrences<'a> {
 
 impl Matches {
     pub fn get_occurrences<const N: usize>(&self, id: &[u8; N]) -> Occurrences<'_> {
-        Occurrences { values: self.get_many(id) }
+        let values = self.get_many(id);
+        let empty = N == 0 && self.external && values.len() == 0;
+        Occurrences { values, empty }
     }
 }
 
@@ -902,6 +968,7 @@ impl<'a> RawValues<'a> {
 pub struct RawOccurrences<'a> { groups: Occurrences<'a> }
 
 impl<'a> RawOccurrences<'a> {
+    pub fn len(&self) -> usize { self.groups.len() }
     pub fn next(&mut self) -> Result<RawValues<'a>, Missing> {
         match self.groups.next() { Ok(values) => Ok(RawValues { values }), Err(e) => Err(e) }
     }
@@ -919,7 +986,7 @@ macro_rules! raw_access {
                 Ok(RawValues { values })
             }
             pub fn get_raw_occurrences<const N: usize>(&self, id: &[u8; N]) -> Result<RawOccurrences<'_>, Missing> {
-                if self.get_many(id).len() == 0 { return Err(Missing {}); }
+                if !self.contains_id(id) { return Err(Missing {}); }
                 Ok(RawOccurrences { groups: self.get_occurrences(id) })
             }
         }
@@ -927,3 +994,116 @@ macro_rules! raw_access {
 }
 raw_access!(Matches);
 raw_access!(ArgMatches);
+
+/// Owned groups retain occurrence boundaries after the matches change.
+#[derive(Drop)]
+pub struct RemovedOccurrences {
+    values: RemovedValues,
+    starts: [usize; 25],
+    front: usize,
+    back: usize,
+}
+
+impl RemovedOccurrences {
+    pub fn len(&self) -> usize { self.back - self.front }
+    fn group(&self, i: usize) -> RemovedValues {
+        RemovedValues { values: self.values.values, front: self.starts[i], back: self.starts[i + 1] }
+    }
+    pub fn next(&mut self) -> Result<RemovedValues, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.front += 1;
+        Ok(self.group(self.front - 1))
+    }
+    pub fn next_back(&mut self) -> Result<RemovedValues, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.back -= 1;
+        Ok(self.group(self.back))
+    }
+}
+
+/// Distinct argument and group IDs in insertion order.
+#[derive(Drop)]
+pub struct IdsRef<'a> {
+    matches: &'a Matches,
+    indices: [usize; 120],
+    front: usize,
+    back: usize,
+}
+
+impl<'a> IdsRef<'a> {
+    pub fn len(&self) -> usize { self.back - self.front }
+    fn at(&self, i: usize) -> &'a Text {
+        let index = self.indices[i];
+        if index == 120 { return &self.matches.empty_id; }
+        &self.matches.hits[index].id
+    }
+    pub fn next(&mut self) -> Result<&'a Text, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.front += 1;
+        Ok(self.at(self.front - 1))
+    }
+    pub fn next_back(&mut self) -> Result<&'a Text, Missing> {
+        if self.front == self.back { return Err(Missing {}); }
+        self.back -= 1;
+        Ok(self.at(self.back))
+    }
+}
+
+impl Matches {
+    pub fn args_present(&self) -> bool {
+        if self.external { return true; }
+        let mut i = 0usize;
+        while i < self.len {
+            match self.hits[i].source { ValueSource::DefaultValue => {}, _ => return true }
+            i += 1;
+        }
+        false
+    }
+
+    pub fn ids(&self) -> IdsRef<'_> {
+        let mut ids = IdsRef { matches: self, indices: [0usize; 120], front: 0, back: 0 };
+        // An external child has an empty ID even for zero forwarded words.
+        if self.external { ids.indices[0] = 120; ids.back = 1; }
+        let mut i = 0usize;
+        while i < self.len {
+            let hit = &self.hits[i];
+            let mut j = 0usize;
+            while j < ids.back && !ids.at(j).same(&hit.id) { j += 1; }
+            if j == ids.back {
+                while j > 0 && !self.external && self.hits[ids.indices[j - 1]].rank > hit.rank {
+                    ids.indices[j] = ids.indices[j - 1];
+                    j -= 1;
+                }
+                ids.indices[j] = i;
+                ids.back += 1;
+            }
+            i += 1;
+        }
+        ids
+    }
+}
+
+impl ArgMatches {
+    pub fn ids(&self) -> IdsRef<'_> { self.root().ids() }
+    pub fn args_present(&self) -> bool { self.root().args_present() }
+
+    pub fn remove_occurrences<const N: usize>(&mut self, id: &[u8; N]) -> Result<RemovedOccurrences, Missing> {
+        self.levels[0].remove_occurrences(id)
+    }
+
+    /// Detach the entire selected path, preserving nested and global matches.
+    pub fn remove_subcommand(&mut self) -> Result<(Text, ArgMatches), Missing> {
+        if self.depth == 0 { return Err(Missing {}); }
+        let name = self.names[1];
+        let mut child = ArgMatches::new(name);
+        child.depth = self.depth - 1;
+        let mut i = 0usize;
+        while i < self.depth {
+            child.names[i] = self.names[i + 1];
+            child.levels[i] = self.levels[i + 1];
+            i += 1;
+        }
+        self.depth = 0;
+        Ok((name, child))
+    }
+}
