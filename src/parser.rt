@@ -1,5 +1,5 @@
 //! Keep typed values and their original byte offsets, including repeated values.
-use crate::builder::{Arg, ArgAction, Spec, Text, ValueParser};
+use crate::builder::{Arg, ArgAction, Spec, Text, Trigger, ValueParser};
 use crate::error::{Error, ErrorKind};
 use crate::Word;
 
@@ -13,7 +13,7 @@ pub enum ValueSource { CommandLine, EnvVariable, DefaultValue }
 pub struct Missing {}
 
 #[derive(Copy, Drop)]
-struct Hit { first: bool, id: Text, value: Value, source: ValueSource, offset: usize }
+struct Hit { raw: Text, first: bool, id: Text, value: Value, source: ValueSource, offset: usize }
 
 #[derive(Copy, Drop)]
 pub struct Matches { pub(crate) override_self: bool, hits: [Hit; 120], len: usize }
@@ -177,7 +177,7 @@ impl ArgMatches {
 
 impl Matches {
     fn new() -> Matches {
-        let empty = Hit { first: true, id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
+        let empty = Hit { raw: Text::empty(), first: true, id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
         Matches { override_self: false, hits: [empty; 120], len: 0 }
     }
 
@@ -243,7 +243,7 @@ impl Matches {
 
     fn insert(&mut self, spec: &Spec, arg: &Arg, offset: usize, value: Value, source: ValueSource) -> Result<(), Error> {
         if self.len >= 24 { return Err(spec.error(ErrorKind::TooManyValues, offset, arg.id)); }
-        self.hits[self.len] = Hit { first: true, id: arg.id, value, source, offset };
+        self.hits[self.len] = Hit { raw: spelling(value), first: true, id: arg.id, value, source, offset };
         self.len += 1;
         Ok(())
     }
@@ -295,6 +295,7 @@ impl Matches {
                 if let Value::U32(count) = self.hits[i].value {
                     if count == 4294967295 { return Err(spec.error(ErrorKind::TooManyValues, offset, arg.id)); }
                     self.hits[i].value = Value::U32(count + 1);
+                    self.hits[i].raw = spelling(self.hits[i].value);
                     return Ok(());
                 }
             }
@@ -333,6 +334,7 @@ impl Matches {
                 Err(e) => return Err(e),
             };
             if let Err(e) = self.insert(spec, arg, start, value, source) { return Err(e); }
+            self.hits[self.len - 1].raw = Text::read(input, start, end);
             self.hits[self.len - 1].first = first && start == word.start;
             if end == word.end { return Ok(()); }
             start = end + 1;
@@ -427,6 +429,37 @@ impl Matches {
         Ok(())
     }
 
+    // clap compares the original explicit spelling, even for typed parsers.
+    fn matches_raw(&self, id: &Text, value: &Text) -> bool {
+        let mut i = 0usize;
+        while i < self.len {
+            let hit = &self.hits[i];
+            i += 1;
+            if let ValueSource::DefaultValue = hit.source { continue; }
+            if id.same(&hit.id) && value.same(&hit.raw) { return true; }
+        }
+        false
+    }
+
+    fn needed(&self, arg: &Arg) -> bool {
+        let mut unless = false;
+        let mut exempt = false;
+        let mut i = 0usize;
+        while i < arg.condition_count {
+            let c = &arg.conditions[i];
+            match c.trigger {
+                Trigger::RequiredIf => if self.matches_raw(&c.id, &c.value) { return true; },
+                Trigger::Unless => {
+                    unless = true;
+                    if self.explicit(&c.id) { exempt = true; }
+                },
+                Trigger::RequiresIf => {},
+            }
+            i += 1;
+        }
+        arg.required || (unless && !exempt)
+    }
+
     pub(crate) fn finish(&mut self, spec: &Spec, end: usize) -> Result<(), Error> {
         let mut i = 0usize;
         while i < spec.len {
@@ -439,7 +472,17 @@ impl Matches {
                 if arg.dependency.len != 0 && !self.explicit(&arg.dependency) {
                     return Err(spec.error(ErrorKind::MissingRequiredArgument, offset, arg.dependency));
                 }
-            } else if arg.required && !self.waived(spec, arg) {
+                let mut j = 0usize;
+                while j < arg.condition_count {
+                    let c = &arg.conditions[j];
+                    if let Trigger::RequiresIf = c.trigger {
+                        if self.matches_raw(&arg.id, &c.value) && !self.explicit(&c.id) {
+                            return Err(spec.error(ErrorKind::MissingRequiredArgument, offset, c.id));
+                        }
+                    }
+                    j += 1;
+                }
+            } else if self.needed(arg) && !self.waived(spec, arg) {
                 return Err(spec.error(ErrorKind::MissingRequiredArgument, end, arg.id));
             } else if arg.has_default {
                 let word = Word { start: 0, end: arg.default.len };
@@ -473,7 +516,7 @@ impl Matches {
                         return Err(spec.error(ErrorKind::ArgumentConflict, hit.offset, hit.id));
                     }
                     chosen = hit.id;
-                    self.hits[self.len] = Hit { first: true, id: g.id, value: Value::Text(hit.id),
+                    self.hits[self.len] = Hit { raw: hit.id, first: true, id: g.id, value: Value::Text(hit.id),
                         source: hit.source, offset: hit.offset };
                     self.len += 1;
                 }
@@ -512,6 +555,25 @@ fn fits(value: u32, digit: u32) -> bool
     ensures { result ≡ true ↔ value * 10 + digit ≤ 4294967295 }
 {
     value <= (4294967295 - digit) / 10
+}
+
+fn spelling(value: Value) -> Text {
+    match value {
+        Value::Text(t) => t,
+        Value::Bool(b) => if b { Text::from(b"true") } else { Text::from(b"false") },
+        Value::U32(n) => {
+            let mut bytes = [0u8; 10];
+            let mut cursor = 10usize;
+            let mut rest = n;
+            loop {
+                cursor -= 1;
+                bytes[cursor] = 48 + (rest % 10) as u8;
+                rest = rest / 10;
+                if rest == 0 { break; }
+            }
+            Text::read(&bytes, cursor, 10)
+        }
+    }
 }
 
 fn parse<const N: usize>(

@@ -41,7 +41,18 @@ Parsing and rendering borrow the definition. Matches own their values.
   text, booleans (`0`, `1`, `true`, `false`), inclusive decimal `u32`
   ranges and exact choices via `ValueParser::one_of(b"text,json")`.
 - `required`, `requires_arg` and `conflicts_with` check explicit inputs.
-  Required arguments cannot declare defaults. Defaults include false for `SetTrue`, true for `SetFalse` and zero for
+  `required_if_eq(b"mode", b"file")` makes this argument mandatory when
+  any explicit mode value is `file`. In the other direction, attach
+  `requires_if(b"file", b"path")` to mode to require path for that value.
+  Matching uses the original bytes of each CLI or environment value
+  before typed conversion. For example, `01` differs from `1`. Defaults
+  never trigger these rules. Repeated `required_unless_present(id)`
+  calls allow any listed argument to satisfy the requirement. Rules
+  reference argument IDs on the same command. The builder supports
+  four rules per argument and 48 bytes per comparison value.
+  See the [conditional argument tests](tests/conditions.rt).
+
+  Unconditionally required arguments cannot declare defaults. Defaults include false for `SetTrue`, true for `SetFalse` and zero for
   `Count`. Use `value_source` to distinguish explicit and default values.
   `get_many(id).next()` returns each value in order or `Err(Missing {})`.
   `index_of` returns the first explicit value's zero-based byte offset.
@@ -58,7 +69,7 @@ Parsing and rendering borrow the definition. Matches own their values.
 A command tree holds the root plus eight subcommands in any arrangement.
 Each command holds up to eight arguments and 24 values including defaults. Each definition string
 or text value holds 48 bytes. A single argument can have one conflict
-and one dependency. Over-limit definitions fail validation. The builder
+and one unconditional dependency, plus four conditional rules. Over-limit definitions fail validation. The builder
 has no shell expansion, completion scripts or unbounded nesting. The
 [builder tests](tests/builder.rt) cover both input modes and the limits.
 

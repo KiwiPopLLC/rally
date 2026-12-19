@@ -1,0 +1,48 @@
+use rally::{Arg, ArgAction, ValueParser};
+use rally::builder::Command;
+use rally::error::{Error, ErrorKind};
+
+fn missing<const N: usize>(cmd: &Command, bytes: &[u8; N]) -> bool {
+    match cmd.try_get_matches_from(bytes) {
+        Err(Error { kind: ErrorKind::MissingRequiredArgument, .. }) => true, _ => false,
+    }
+}
+
+pub fn run() -> u8 {
+    let cmd = Command::new(b"t")
+        .arg(Arg::new(b"mode").short(b'm').action(ArgAction::Append)
+            .value_parser(ValueParser::range(0, 10)).default_value(b"01").env(b"MODE")
+            .requires_if(b"03", b"c"))
+        .arg(Arg::new(b"a").short(b'a').required_if_eq(b"mode", b"01"))
+        .arg(Arg::new(b"b").short(b'b').required_unless_present(b"mode").required_unless_present(b"c"))
+        .arg(Arg::new(b"c").short(b'c').action(ArgAction::SetTrue));
+    if !missing(&cmd, b"t") { return 181; }
+    if let Err(_) = cmd.try_get_matches_from(b"t -c") { return 182; }
+    if let Err(_) = cmd.try_get_matches_from(b"t -b x") { return 183; }
+    if let Err(_) = cmd.try_get_matches_from(b"t -m 1") { return 184; }
+    if !missing(&cmd, b"t -m 01") { return 185; }
+    if let Err(_) = cmd.try_get_matches_from(b"t -m 01 -a x") { return 186; }
+    if !missing(&cmd, b"t -m 2 -m 03") { return 187; }
+    if let Err(_) = cmd.try_get_matches_from(b"t -m 03 -c") { return 188; }
+    if !missing(&cmd, b"t -m 2 -m 01") { return 189; }
+    match cmd.try_get_matches_from_with_env(b"t", b"MODE=01") {
+        Err(Error { kind: ErrorKind::MissingRequiredArgument, .. }) => {}, _ => return 190,
+    }
+    if let Err(_) = cmd.try_get_matches_from_with_env(b"t -a x", b"MODE=01") { return 191; }
+    let flags = Command::new(b"t")
+        .arg(Arg::new(b"x").short(b'x').required_if_eq(b"v", b"2").required_if_eq(b"f", b"true"))
+        .arg(Arg::new(b"v").short(b'v').action(ArgAction::Count))
+        .arg(Arg::new(b"f").short(b'f').action(ArgAction::SetTrue));
+    if !missing(&flags, b"t -vv") || !missing(&flags, b"t -f") { return 192; }
+    if let Err(_) = flags.try_get_matches_from(b"t -v") { return 193; }
+    let bad = Command::new(b"t").arg(Arg::new(b"a").required_unless_present(b"unknown"));
+    match bad.try_get_matches_from(b"t") {
+        Err(Error { kind: ErrorKind::InvalidDefinition, .. }) => {}, _ => return 194,
+    }
+    let limit = Command::new(b"t").arg(Arg::new(b"m").short(b'm'))
+        .arg(Arg::new(b"a").required_if_eq(b"m", b"1").required_if_eq(b"m", b"2")
+            .required_if_eq(b"m", b"3").required_if_eq(b"m", b"4").required_if_eq(b"m", b"5"));
+    match limit.try_get_matches_from(b"t") {
+        Err(Error { kind: ErrorKind::InvalidDefinition, .. }) => 0, _ => 195,
+    }
+}

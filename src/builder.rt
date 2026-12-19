@@ -144,6 +144,16 @@ impl ValueParser {
 }
 
 #[derive(Copy, Drop)]
+pub(crate) enum Trigger { RequiredIf, Unless, RequiresIf }
+
+#[derive(Copy, Drop)]
+pub(crate) struct Condition {
+    pub(crate) trigger: Trigger,
+    pub(crate) id: Text,
+    pub(crate) value: Text,
+}
+
+#[derive(Copy, Drop)]
 pub struct Arg {
     pub(crate) id: Text,
     pub(crate) long: Text,
@@ -161,6 +171,8 @@ pub struct Arg {
     overrides: [Text; 4],
     override_count: usize,
     pub(crate) conflict: Text,
+    pub(crate) conditions: [Condition; 4],
+    pub(crate) condition_count: usize,
     pub(crate) dependency: Text,
     pub(crate) env: Text,
     pub(crate) default: Text,
@@ -184,6 +196,8 @@ impl Arg {
             short_aliases: [0u8; 4], short_count: 0,
             overrides: [Text::empty(); 4], override_count: 0,
             shared: false, inherited: false, parser: ValueParser::String, required: false, conflict: Text::empty(),
+            conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
+            condition_count: 0,
             dependency: Text::empty(), env: Text::empty(), default: Text::empty(), has_default: false,
             min_words: 1, max_words: 1, delimiter: 0, allow_hyphens: false, equals: false, value_name: name, help: Text::empty(), valid: true,
         }
@@ -352,6 +366,28 @@ impl Arg {
         self.dependency = Text::from(id);
         if !self.dependency.label() { self.valid = false; }
         self
+    }
+
+    fn condition(mut self, trigger: Trigger, id: Text, value: Text) -> Arg {
+        if self.condition_count == 4 || !id.label() || self.id.same(&id) || !value.valid {
+            self.valid = false;
+            return self;
+        }
+        self.conditions[self.condition_count] = Condition { trigger, id, value };
+        self.condition_count += 1;
+        self
+    }
+
+    pub fn required_if_eq<const N: usize, const M: usize>(self, id: &[u8; N], value: &[u8; M]) -> Arg {
+        self.condition(Trigger::RequiredIf, Text::from(id), Text::from(value))
+    }
+
+    pub fn required_unless_present<const N: usize>(self, id: &[u8; N]) -> Arg {
+        self.condition(Trigger::Unless, Text::from(id), Text::empty())
+    }
+
+    pub fn requires_if<const N: usize, const M: usize>(self, value: &[u8; N], id: &[u8; M]) -> Arg {
+        self.condition(Trigger::RequiresIf, Text::from(id), Text::from(value))
     }
 
     pub(crate) fn positional(&self) -> bool { self.short == 0 && self.long.len == 0 }
@@ -634,6 +670,11 @@ impl Spec {
             while target < arg.override_count {
                 if !self.contains(&arg.overrides[target]) { return Err(invalid); }
                 target += 1;
+            }
+            let mut condition = 0usize;
+            while condition < arg.condition_count {
+                if !self.contains(&arg.conditions[condition].id) { return Err(invalid); }
+                condition += 1;
             }
             if arg.conflict.len > 0 && !self.contains(&arg.conflict) { return Err(invalid); }
             if arg.dependency.len > 0 && !self.contains(&arg.dependency) { return Err(invalid); }

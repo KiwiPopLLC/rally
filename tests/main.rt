@@ -1,3 +1,4 @@
+mod conditions;
 mod arity;
 mod globals;
 mod overrides;
@@ -77,6 +78,8 @@ fn renamed() -> u8 {
 }
 
 fn main() -> u8 {
+    let cond = conditions::run();
+    if cond != 0 { return cond; }
     let arity_rc = arity::run();
     if arity_rc != 0 { return arity_rc; }
     let globals_rc = globals::run();
