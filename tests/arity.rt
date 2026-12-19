@@ -1,0 +1,53 @@
+use rally::{Arg, ArgAction, Value, ValueParser};
+use rally::builder::Command;
+use rally::error::{Error, ErrorKind};
+
+fn wrong<const N: usize>(cmd: &Command, input: &[u8; N]) -> bool {
+    match cmd.try_get_matches_from(input) {
+        Err(Error { kind: ErrorKind::WrongNumberOfValues, .. }) => true, _ => false,
+    }
+}
+
+pub fn run() -> u8 {
+    let pair = Arg::new(b"pair").short(b'p').long(b"pair").num_args(2)
+        .action(ArgAction::Append).value_delimiter(b',').value_parser(ValueParser::range(0, 99));
+    if pair.get_num_args().1 != 2 { return 171; }
+    let cmd = Command::new(b"t").arg(pair).arg(Arg::new(b"v").short(b'v').action(ArgAction::SetTrue));
+    let m = match cmd.try_get_matches_from(b"t --pair 1,2 3,4 -v -p 5 6 -p 7 8") {
+        Ok(m) => m, _ => return 172,
+    };
+    if !m.get_flag(b"v") || m.get_many(b"pair").len() != 8 { return 173; }
+    let mut groups = m.get_occurrences(b"pair");
+    let mut first = match groups.next() { Ok(g) => g, _ => return 174 };
+    if first.len() != 4 { return 175; }
+    match first.next_back() { Ok(Value::U32(4)) => {}, _ => return 176 }
+    let mut last = match groups.next_back() { Ok(g) => g, _ => return 177 };
+    match last.next() { Ok(Value::U32(7)) => {}, _ => return 178 }
+    let mut middle = match groups.next() { Ok(g) => g, _ => return 179 };
+    match middle.next_back() { Ok(Value::U32(6)) => {}, _ => return 180 }
+    if let Ok(_) = groups.next_back() { return 181; }
+    if !wrong(&cmd, b"t -p1 2") || !wrong(&cmd, b"t --pair=1 2") { return 182; }
+    if !wrong(&cmd, b"t --pair 1,2") || !wrong(&cmd, b"t --pair 1 -v") { return 183; }
+    match cmd.try_get_matches_from(b"t -p 1 100") {
+        Err(Error { kind: ErrorKind::ValueValidation, offset: 7, .. }) => {}, _ => return 184,
+    }
+    match cmd.try_get_matches_from(b"t -p") {
+        Err(Error { kind: ErrorKind::InvalidValue, .. }) => {}, _ => return 191,
+    }
+    let set = Command::new(b"t").arg(Arg::new(b"n").short(b'n').num_args_range(2, 4))
+        .arg(Arg::new(b"v").short(b'v').action(ArgAction::SetTrue));
+    match set.try_get_matches_from(b"t -n one two three -v") {
+        Ok(m) => if !m.get_flag(b"v") || m.get_many(b"n").len() != 3 { return 185; },
+        _ => return 186,
+    }
+    match set.try_get_matches_from(b"t -n one") {
+        Err(Error { kind: ErrorKind::TooFewValues, .. }) => {}, _ => return 187,
+    }
+    let pos = Command::new(b"t").arg(Arg::new(b"p").num_args(2)).arg(Arg::new(b"file"));
+    match pos.try_get_matches_from(b"t -- -a -b c") {
+        Ok(m) => if m.get_many(b"p").len() != 2 || !m.contains_id(b"file") { return 188; },
+        _ => return 189,
+    }
+    if let Ok(_) = Command::new(b"t").arg(Arg::new(b"x").num_args(25)).validate() { return 190; }
+    0
+}

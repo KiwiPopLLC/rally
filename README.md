@@ -345,3 +345,20 @@ The deepest explicitly supplied occurrence wins, including the entire
 list for Append. Command-line values and their original byte offsets
 propagate before environment and default handling. A global option
 declared by `build` stays out of the root and sibling matches.
+
+### Multiple words per argument
+
+Use `Arg::num_args(2)` for exactly two words or `num_args_range(2, 4)`
+for two through four. These bounds apply per command-line occurrence.
+For example, with `ArgAction::Append` and a comma delimiter,
+`--pair 1,2 3,4 --pair 5 6` supplies two occurrences. Iterate
+`matches.get_occurrences(b"pair")` with `next()` or `next_back()` to
+read the two groups of four and two values. `get_many` yields all six.
+
+The parser counts words before splitting delimiters. Attaching a value
+with `=` or directly to a short flag ends the occurrence. A partial
+occurrence returns `WrongNumberOfValues` for an exact count and
+`TooFewValues` for a range. The bounds must be positive and at most 24.
+The total limit of 24 values applies after splitting. Variable-length
+positionals must be last. Defaults and environment inputs remain single
+strings with optional delimiter splitting. See [arity tests](tests/arity.rt).

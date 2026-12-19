@@ -1,3 +1,4 @@
+mod arity;
 mod globals;
 mod overrides;
 mod groups;
@@ -76,6 +77,8 @@ fn renamed() -> u8 {
 }
 
 fn main() -> u8 {
+    let arity_rc = arity::run();
+    if arity_rc != 0 { return arity_rc; }
     let globals_rc = globals::run();
     if globals_rc != 0 { return globals_rc; }
     let overrides_rc = overrides::run();

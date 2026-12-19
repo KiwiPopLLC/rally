@@ -7,7 +7,7 @@ pub enum ErrorKind {
     InvalidDefinition, InvalidLength, UnknownCommand, UnknownArgument,
     InvalidSubcommand, MissingSubcommand, MissingRequiredArgument,
     NoEquals, MissingValue, InvalidValue, ValueValidation, ArgumentConflict,
-    TooManyValues, TooLong, DisplayHelp, DisplayVersion, BufferTooSmall,
+    WrongNumberOfValues, TooFewValues, TooManyValues, TooLong, DisplayHelp, DisplayVersion, BufferTooSmall,
 }
 
 #[derive(Copy, Drop)]

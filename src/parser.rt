@@ -318,6 +318,12 @@ impl Matches {
                 return Err(spec.error(ErrorKind::ArgumentConflict, word.start, arg.id));
             }
         }
+        self.add_word(spec, arg, input, word, source, true)
+    }
+
+    pub(crate) fn add_word<const N: usize>(
+        &mut self, spec: &Spec, arg: &Arg, input: &[u8; N], word: &Word, source: ValueSource, first: bool,
+    ) -> Result<(), Error> {
         let mut start = word.start;
         loop {
             let mut end = start;
@@ -327,7 +333,7 @@ impl Matches {
                 Err(e) => return Err(e),
             };
             if let Err(e) = self.insert(spec, arg, start, value, source) { return Err(e); }
-            self.hits[self.len - 1].first = start == word.start;
+            self.hits[self.len - 1].first = first && start == word.start;
             if end == word.end { return Ok(()); }
             start = end + 1;
         }
@@ -648,5 +654,44 @@ impl Matches {
 impl ArgMatches {
     pub fn indices_of<const N: usize>(&self, id: &[u8; N]) -> Result<Indices, Missing> {
         self.root().indices_of(id)
+    }
+}
+
+
+/// One group per occurrence, including every delimiter-separated value.
+#[derive(Drop)]
+pub struct Occurrences<'a> { values: Values<'a> }
+
+impl<'a> Occurrences<'a> {
+    pub fn next(&mut self) -> Result<Values<'a>, Missing> {
+        let v = &mut self.values;
+        while v.index < v.back && !v.key.same(&v.matches.hits[v.index].id) { v.index += 1; }
+        if v.index == v.back { return Err(Missing {}); }
+        let index = v.index;
+        v.index += 1;
+        while v.index < v.back && !v.matches.hits[v.index].first { v.index += 1; }
+        Ok(Values { matches: v.matches, key: v.key, index, back: v.index })
+    }
+
+    pub fn next_back(&mut self) -> Result<Values<'a>, Missing> {
+        let v = &mut self.values;
+        while v.back > v.index && !v.key.same(&v.matches.hits[v.back - 1].id) { v.back -= 1; }
+        if v.back == v.index { return Err(Missing {}); }
+        let back = v.back;
+        v.back -= 1;
+        while v.back > v.index && !v.matches.hits[v.back].first { v.back -= 1; }
+        Ok(Values { matches: v.matches, key: v.key, index: v.back, back })
+    }
+}
+
+impl Matches {
+    pub fn get_occurrences<const N: usize>(&self, id: &[u8; N]) -> Occurrences<'_> {
+        Occurrences { values: self.get_many(id) }
+    }
+}
+
+impl ArgMatches {
+    pub fn get_occurrences<const N: usize>(&self, id: &[u8; N]) -> Occurrences<'_> {
+        self.root().get_occurrences(id)
     }
 }
