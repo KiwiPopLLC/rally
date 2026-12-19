@@ -27,6 +27,30 @@ impl<'a, const N: usize> Input<'a, N> {
         Word { start, end }
     }
 
+    // Match clap_lex: a digit, optional decimal point and unsigned exponent.
+    fn negative(&self, word: &Word) -> bool {
+        if word.end - word.start < 2 || self.bytes[word.start] != b'-' { return false; }
+        let mut i = word.start + 1;
+        let mut dot = false;
+        let mut exponent = false;
+        while i < word.end {
+            let b = self.bytes[i];
+            if b < 48 || b > 57 {
+                if i == word.start + 1 { return false; }
+                if b == b'.' && !dot && !exponent { dot = true; }
+                else if (b == b'e' || b == b'E') && !exponent && i + 1 < word.end { exponent = true; }
+                else { return false; }
+            }
+            i += 1;
+        }
+        true
+    }
+
+    fn boundary(&self, arg: &Arg, word: &Word) -> bool {
+        !arg.allow_hyphens && word.end - word.start > 1 && self.bytes[word.start] == b'-'
+            && !(arg.negative && self.negative(word))
+    }
+
     fn value(&mut self, spec: &Spec, arg: &Arg, hits: &mut Matches, token: &Word, from: usize) -> Result<(), Error> {
         if arg.equals && (from == token.end || self.bytes[from] != b'=') {
             return Err(spec.error(ErrorKind::NoEquals, token.start, arg.id));
@@ -36,8 +60,10 @@ impl<'a, const N: usize> Input<'a, N> {
             Word { start, end: token.end }
         } else {
             let word = self.word();
-            if word.start == self.len || (!arg.allow_hyphens && word.end - word.start > 1
-                && self.bytes[word.start] == b'-') {
+            if word.start == self.len || self.boundary(arg, &word) {
+                if arg.negative && self.boundary(arg, &word) {
+                    return Err(spec.error(ErrorKind::UnknownArgument, word.start, arg.id));
+                }
                 let kind = if arg.max_words > 1 { ErrorKind::InvalidValue } else { ErrorKind::MissingValue };
                 return Err(spec.error(kind, token.start, arg.id));
             }
@@ -48,13 +74,16 @@ impl<'a, const N: usize> Input<'a, N> {
 
     fn occurrence(&mut self, spec: &Spec, arg: &Arg, hits: &mut Matches, value: &Word,
         separate: bool, options: bool) -> Result<(), Error> {
+        if separate && arg.terminator.len != 0 && arg.terminator.matches(self.bytes, value) {
+            return Err(spec.error(ErrorKind::InvalidValue, value.start, arg.id));
+        }
         if let Err(e) = hits.values(spec, arg, self.bytes, value, ValueSource::CommandLine) { return Err(e); }
         let mut words = 1usize;
         while separate && words < arg.max_words && self.cursor < self.len {
             let saved = self.cursor;
             let next = self.word();
-            if next.start == self.len || (options && !arg.allow_hyphens
-                && next.end - next.start > 1 && self.bytes[next.start] == b'-') {
+            if arg.terminator.len != 0 && arg.terminator.matches(self.bytes, &next) { break; }
+            if next.start == self.len || (options && self.boundary(arg, &next)) {
                 self.cursor = saved;
                 break;
             }
@@ -146,22 +175,23 @@ impl<'a, const N: usize> Input<'a, N> {
             }
             let spec = command.node(id);
             let hits = &mut result.levels[result.depth];
-            if options && word.end - word.start > 1 && self.bytes[word.start] == b'-' {
+            let mut i = 0usize;
+            while i < spec.len {
+                let arg = &spec.args[i];
+                if arg.positional() {
+                    if let crate::ArgAction::Append = arg.action { break; }
+                    if !hits.explicit(&arg.id) { break; }
+                }
+                i += 1;
+            }
+            if options && word.end - word.start > 1 && self.bytes[word.start] == b'-'
+                && !(i < spec.len && spec.args[i].negative && self.negative(&word)) {
                 if self.bytes[word.start + 1] == b'-' {
                     if let Err(e) = self.long(spec, hits, &word) { return Err(e); }
                 } else {
                     if let Err(e) = self.short(spec, hits, &word) { return Err(e); }
                 }
             } else {
-                let mut i = 0usize;
-                while i < spec.len {
-                    let arg = &spec.args[i];
-                    if arg.positional() {
-                        if let crate::ArgAction::Append = arg.action { break; }
-                        if !hits.explicit(&arg.id) { break; }
-                    }
-                    i += 1;
-                }
                 if i >= spec.len {
                     let kind = if options && command.has_children(id) {
                         ErrorKind::InvalidSubcommand

@@ -371,7 +371,7 @@ with `=` or directly to a short flag ends the occurrence. A partial
 occurrence returns `WrongNumberOfValues` for an exact count and
 `TooFewValues` for a range. The bounds must be positive and at most 24.
 The total limit of 24 values applies after splitting. Variable-length
-positionals must be last. Defaults and environment inputs remain single
+positionals must be last unless a Set positional declares a terminator. Defaults and environment inputs remain single
 strings with optional delimiter splitting. See [arity tests](tests/arity.rt).
 
 ### Subcommand aliases
@@ -416,3 +416,16 @@ Conditional defaults share the four-rule limit with conditional
 requirements. They apply to optional value-taking arguments, and the
 builder validates even unused defaults against the destination parser.
 See [the declaration order tests](tests/conditions.rt).
+
+### Stopping a list of values
+
+`Arg::value_terminator(b";")` consumes a separate matching token and
+resumes parsing at the next argument. An attached value such as `-n;`
+is literal. The terminator must be 1 to 48 bytes. A terminated Set
+positional such as `find -type f ; target` can precede another positional.
+
+`allow_negative_numbers(true)` admits negative integers, fractions and
+unsigned exponents such as `-2e6` without admitting arbitrary options.
+Like clap_lex this excludes `-.5`, `-1e` and `-1e-3`. The configured
+value parser still validates each token. Use text to preserve the sign.
+Rally continues to report byte offsets instead of clap's token indices.

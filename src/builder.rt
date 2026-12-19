@@ -202,6 +202,8 @@ pub struct Arg {
     pub(crate) min_words: usize,
     pub(crate) max_words: usize,
     pub(crate) allow_hyphens: bool,
+    pub(crate) negative: bool,
+    pub(crate) terminator: Text,
     pub(crate) equals: bool,
     value_name: Text,
     help: Text,
@@ -220,7 +222,7 @@ impl Arg {
             conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
             condition_count: 0,
             dependency: Text::empty(), env: Text::empty(), default: Text::empty(), has_default: false,
-            min_words: 1, max_words: 1, delimiter: 0, allow_hyphens: false, equals: false, value_name: name, help: Text::empty(), valid: true,
+            min_words: 1, max_words: 1, delimiter: 0, allow_hyphens: false, negative: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), valid: true,
         }
     }
 
@@ -330,6 +332,20 @@ impl Arg {
     pub fn require_equals(mut self, yes: bool) -> Arg { self.equals = yes; self }
     pub fn is_require_equals_set(&self) -> bool { self.equals }
     pub fn allow_hyphen_values(mut self, yes: bool) -> Arg { self.allow_hyphens = yes; self }
+
+    pub fn allow_negative_numbers(mut self, yes: bool) -> Arg { self.negative = yes; self }
+    pub fn is_allow_negative_numbers_set(&self) -> bool { self.negative }
+
+    pub fn value_terminator<const N: usize>(mut self, token: &[u8; N]) -> Arg {
+        self.terminator = Text::from(token);
+        if N == 0 || !self.terminator.valid { self.valid = false; }
+        self
+    }
+
+    pub fn get_value_terminator(&self) -> Result<&Text, crate::parser::Missing> {
+        if self.terminator.len == 0 { return Err(crate::parser::Missing {}); }
+        Ok(&self.terminator)
+    }
 
     pub fn value_delimiter(mut self, delimiter: u8) -> Arg {
         if delimiter == 0 { self.valid = false; }
@@ -452,7 +468,7 @@ impl Arg {
         if self.conflict.same(&self.id) || self.dependency.same(&self.id) { return false; }
         if self.conflict.len != 0 && self.conflict.same(&self.dependency) { return false; }
         if !self.action.takes_values() && (self.positional() || self.has_default) { return false; }
-        if self.delimiter != 0 {
+        if self.delimiter != 0 || self.terminator.len > 0 || self.negative {
             if !self.action.takes_values() { return false; }
         }
         match &self.parser {
@@ -725,7 +741,7 @@ impl Spec {
             if arg.dependency.len > 0 && !self.contains(&arg.dependency) { return Err(invalid); }
             if arg.positional() {
                 if variable || (optional && arg.required) { return Err(invalid); }
-                if arg.max_words > arg.min_words { variable = true; }
+                if arg.max_words > arg.min_words && arg.terminator.len == 0 { variable = true; }
                 if let ArgAction::Append = arg.action { variable = true; }
                 if !arg.required { optional = true; }
             }

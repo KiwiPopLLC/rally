@@ -9,6 +9,8 @@ fn wrong<const N: usize>(cmd: &Command, input: &[u8; N]) -> bool {
 }
 
 pub fn run() -> u8 {
+    let code = boundaries();
+    if code != 0 { return code; }
     let pair = Arg::new(b"pair").short(b'p').long(b"pair").num_args(2)
         .action(ArgAction::Append).value_delimiter(b',').value_parser(ValueParser::range(0, 99));
     if pair.get_num_args().1 != 2 { return 171; }
@@ -49,5 +51,32 @@ pub fn run() -> u8 {
         _ => return 189,
     }
     if let Ok(_) = Command::new(b"t").arg(Arg::new(b"x").num_args(25)).validate() { return 190; }
+    0
+}
+
+fn boundaries() -> u8 {
+    let numbers = Arg::new(b"n").short(b'n').num_args_range(1, 6)
+        .value_terminator(b";").allow_negative_numbers(true);
+    if !numbers.is_allow_negative_numbers_set() { return 220; }
+    match numbers.get_value_terminator() { Ok(t) => if !t.is(b";") { return 221; }, _ => return 222 }
+    let cmd = Command::new(b"t").arg(numbers).arg(Arg::new(b"file").allow_negative_numbers(true));
+    let m = match cmd.try_get_matches_from(b"t -n -1.5 -2e6 ; file") { Ok(v) => v, _ => return 223 };
+    if m.get_many(b"n").len() != 2 { return 224; }
+    match m.index_of(b"file") { Ok(17) => {}, _ => return 225 }
+    match cmd.try_get_matches_from(b"t -n ; file") {
+        Err(Error { kind: ErrorKind::InvalidValue, .. }) => {}, _ => return 226,
+    }
+    match cmd.try_get_matches_from(b"t -n -1e-3 ; file") {
+        Err(Error { kind: ErrorKind::UnknownArgument, .. }) => {}, _ => return 227,
+    }
+    let m = match cmd.try_get_matches_from(b"t -n 1 ; -42") { Ok(v) => v, _ => return 228 };
+    match m.get_one(b"file") { Ok(Value::Text(t)) => if !t.is(b"-42") { return 229; }, _ => return 230 }
+    let m = match cmd.try_get_matches_from(b"t -n; file") { Ok(v) => v, _ => return 231 };
+    match m.get_one(b"n") { Ok(Value::Text(t)) => if !t.is(b";") { return 232; }, _ => return 233 }
+    let cmd = Command::new(b"do").arg(Arg::new(b"cmds").num_args_range(1, 8)
+        .allow_hyphen_values(true).value_terminator(b";")).arg(Arg::new(b"location"));
+    let m = match cmd.try_get_matches_from(b"do find -type f ; target") { Ok(v) => v, _ => return 234 };
+    if m.get_many(b"cmds").len() != 3 { return 235; }
+    match m.get_one(b"location") { Ok(Value::Text(t)) => if !t.is(b"target") { return 236; }, _ => return 237 }
     0
 }
