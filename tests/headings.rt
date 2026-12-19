@@ -1,0 +1,71 @@
+//! Based on Clap's builder/help.rs, display_order.rs and subcommands.rs.
+use rally::{Arg, ArgAction, builder::Command, error::ErrorKind};
+
+fn check<const N: usize>(cmd: &Command, expected: &[u8; N]) -> bool {
+
+    let mut out = [0u8; 768];
+    let result = if cmd.is_disable_help_flag_set() { cmd.render_help(&mut out) } else {
+        let e = match cmd.try_get_matches_from(b"test --help") { Err(e) => e, _ => return false };
+        cmd.render_display(&e, &mut out)
+    };
+    let n = match result { Ok(n) => n, _ => return false };
+    if n != N { return false; }
+    let mut i = 0usize;
+    while i < N {
+        if out[i] != expected[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
+pub fn run() -> u8 {
+    let c = Command::new(b"test").version(b"1.4")
+        .arg(Arg::new(b"gear").help(b"Which gear"))
+        .next_help_heading(b"NETWORKING")
+        .arg(Arg::new(b"speed").help(b"How fast"));
+    if !check(&c, b"Usage: test [gear] [speed]\n\nArguments:\n  [gear]  Which gear\n\nOptions:\n  -h, --help     Print help\n  -V, --version  Print version\n\nNETWORKING:\n  [speed]  How fast\n") { return 161; }
+    match c.get_next_help_heading() { Ok(h) => if !h.is(b"NETWORKING") { return 162; }, _ => return 163 }
+    let only = Command::new(b"test").disable_help_flag(true)
+        .next_help_heading(b"NETWORKING")
+        .arg(Arg::new(b"speed").short(b's').long(b"speed").value_name(b"SPEED").help(b"How fast"));
+    if !check(&only, b"Usage: test [OPTIONS]\n\nNETWORKING:\n  -s, --speed <SPEED>  How fast\n") { return 164; }
+    let child = Command::new(b"test").subcommand(Command::new(b"sub").display_order(18446744073709551615));
+    if !check(&child, b"Usage: test [COMMAND]\n\nCommands:\n  help  Print this message or the help of the given subcommand(s)\n  sub   \n\nOptions:\n  -h, --help  Print help\n") { return 165; }
+    let cmd = Command::new(b"test").subcommand(Command::new(b"list").about(b"List jobs"))
+        .subcommand_help_heading(b"Tasks").subcommand_value_name(b"TASK");
+    if !check(&cmd, b"Usage: test [TASK]\n\nTasks:\n  list  List jobs\n  help  Print this message or the help of the given subcommand(s)\n\nOptions:\n  -h, --help  Print help\n") { return 166; }
+    match cmd.get_subcommand_help_heading() { Ok(t) => if !t.is(b"Tasks") { return 167; }, _ => return 168 }
+    match cmd.get_subcommand_value_name() { Ok(t) => if !t.is(b"TASK") { return 169; }, _ => return 170 }
+    let mut usage = [0u8; 64];
+    match cmd.render_usage(&mut usage) { Ok(18) => {}, _ => return 171 }
+    if !crate::equals(&usage, 18, b"Usage: test [TASK]") { return 172; }
+    ordering()
+}
+
+fn flag<const N: usize>(id: &[u8; N], c: u8) -> Arg {
+    Arg::new(id).short(c).action(ArgAction::SetTrue).help(id)
+}
+
+fn ordering() -> u8 {
+    let c = Command::new(b"test").disable_help_flag(true)
+        .next_help_heading(b"Tools").next_display_order(5)
+        .args([flag(b"capital", b'B'), flag(b"lower", b'b').display_order(5)])
+        .arg(flag(b"early", b'a').display_order(1))
+        .arg(flag(b"other", b'y').help_heading(b"Extra"))
+        .arg(flag(b"plain", b'x').clear_help_heading())
+        .clear_next_help_heading()
+        .arg(flag(b"later", b'z').help_heading(b"Tools"));
+    if !check(&c, b"Usage: test [OPTIONS]\n\nOptions:\n  -x  plain\n\nTools:\n  -a  early\n  -b  lower\n  -B  capital\n  -z  later\n\nExtra:\n  -y  other\n") { return 173; }
+    if let Ok(_) = c.get_next_help_heading() { return 174; }
+    let mut args = c.get_arguments();
+    let first = match args.next() { Ok(a) => a, _ => return 175 };
+    if !first.get_id().is(b"capital") || first.get_display_order() != 5 { return 176; }
+    match first.get_help_heading() { Ok(t) => if !t.is(b"Tools") { return 177; }, _ => return 178 }
+    let mut small = [7u8; 16];
+    match c.render_help(&mut small) { Err(e) => match e.kind() { ErrorKind::BufferTooSmall => {}, _ => return 179 }, _ => return 180 }
+    if small[0] != 7 || small[15] != 7 { return 181; }
+    if let Err(_) = c.try_get_matches_from(b"test -aBbxzy") { return 182; }
+    let invalid = Command::new(b"test").arg(Arg::new(b"a").help_heading(&[65u8;49]));
+    if let Ok(_) = invalid.validate() { return 183; }
+    0
+}

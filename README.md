@@ -121,9 +121,9 @@ For direct output, use `render_help`, `render_long_help`,
 `render_version` or `render_long_version`. The
 [display tests](tests/display.rt) check mode selection and version bytes
 against [Clap](https://github.com/clap-rs/clap/blob/master/clap_builder/src/parser/parser.rs).
-Help uses Rally's compact layout, explicit optional arguments in usage,
-and 48-byte definition strings. Clap's wrapping, colors, templates and
-column alignment are still unsupported.
+Basic help uses Rally's compact layout with explicit optional arguments.
+[Grouped help and templates](#custom-help-templates) support aligned
+columns and custom ordering. Definition strings hold 48 bytes.
 
 ## Nested commands
 
@@ -701,7 +701,36 @@ without retaining matches or writing inferred indices back to the builder.
 ### Custom help templates
 
 Use a template to select the order and headings of the help sections.
-Without a template Rally keeps its compact layout.
+When a command uses custom headings, a subcommand placeholder or
+display ordering, Rally uses the grouped layout automatically. Commands
+without these settings or a template keep the compact layout.
+
+```rattle
+let app = Command::new(b"jobs")
+    .next_help_heading(b"Network")
+    .arg(Arg::new(b"host").long(b"host").help(b"Server address"))
+    .arg(Arg::new(b"port").long(b"port").help(b"TCP port"))
+    .arg(Arg::new(b"log").long(b"log").help_heading(b"Output"))
+    .clear_next_help_heading()
+    .subcommand_help_heading(b"Tasks").subcommand_value_name(b"TASK")
+    .subcommand(Command::new(b"list").about(b"List jobs"));
+```
+
+`next_help_heading` affects subsequent arguments. `Arg::help_heading`
+overrides it and `Arg::clear_help_heading` keeps a single argument in its
+ordinary section. Empty heading bytes also clear the setting. A repeated
+heading rejoins the first section of that name. Sections containing only
+hidden arguments are omitted. Generated help and version options stay
+under Options. The `{all-args}` tag groups arguments by heading. The
+`{options}` and `{positionals}` tags ignore heading boundaries.
+
+Use `display_order(n)` on individual arguments or subcommands, or use
+`next_display_order(n)` to start a run of increasing ranks. Options and
+subcommands advance the same counter. Positionals retain their parsing
+indices. `clear_next_display_order()` disables automatic numbering.
+Unranked entries then use 999 and ties sort by flag or name.
+The counter saturates at the largest usize. Parsing and builder iteration
+keep their original order. See [heading and ordering tests](tests/headings.rt).
 
 ```rust
 let app = Command::new(b"pack").author(b"Tools team").version(b"1.0")
@@ -729,6 +758,6 @@ Templates and overrides hold 512 bytes per command. Individual metadata
 fields hold 48 bytes each. Rendering uses the caller's buffer size as a
 limit on intermediate text, including whitespace before trimming. On
 failure it leaves the buffer untouched. Empty metadata counts as absent.
-Columns count bytes. Terminal-width wrapping, styled output, custom
-headings and Clap's full usage inference are still limited. See
+Columns count bytes. Terminal-width wrapping, styled output and Clap's
+full usage inference are still limited. See
 [template tests](tests/template.rt).

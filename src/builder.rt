@@ -325,6 +325,10 @@ pub struct Arg {
     value_name: Text,
     help: Text,
     long_help: Text,
+    heading: Text,
+    heading_set: bool,
+    display: usize,
+    explicit_order: bool,
     next_line: bool,
     hide_short: bool,
     hide_long: bool,
@@ -343,7 +347,8 @@ impl Arg {
             conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
             condition_count: 0,
             dependency: [Text::empty(); 4], env: Text::empty(), default: DefaultValues::empty(), missing: DefaultValues::empty(),
-            min_words: 1, max_words: 1, delimiter: 0, hidden: false, hide_default: false, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), long_help: Text::empty(), next_line: false, hide_short: false, hide_long: false, valid: true,
+            min_words: 1, max_words: 1, delimiter: 0, hidden: false, hide_default: false, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), long_help: Text::empty(), heading: Text::empty(), heading_set: false, display: 999, explicit_order: false,
+            next_line: false, hide_short: false, hide_long: false, valid: true,
         }
     }
 
@@ -763,7 +768,7 @@ impl Arg {
         if self.trailing && (self.last || (self.max_words == 1 && !self.appends())) { return false; }
         if self.shared && (self.required || self.positional()) { return false; }
         if !self.valid || !self.id.label() || !self.value_name.label()
-            || !self.default.valid || !self.help.valid || !self.long_help.valid { return false; }
+            || !self.default.valid || !self.help.valid || !self.long_help.valid || !self.heading.valid { return false; }
         if self.min_words == 0 && (self.positional() || !self.action.takes_values()) { return false; }
         if !self.missing.valid || (!self.missing.is_empty() && (self.positional() || !self.action.takes_values())) {
             return false;
@@ -1279,8 +1284,14 @@ impl Command {
         self
     }
 
-    pub fn arg(mut self, arg: Arg) -> Command {
+    pub fn arg(mut self, mut arg: Arg) -> Command {
         if self.root.len >= 8 { self.root.valid = false; return self; }
+        if !arg.heading_set { arg.heading = self.root.help.current_heading; }
+        if arg.explicit_order { self.root.help.ordered = true; }
+        if !arg.positional() {
+            let display = self.root.help.take_order();
+            if !arg.explicit_order { arg.display = display; }
+        }
         self.inherit(0, arg);
         self.root.args[self.root.len] = arg;
         self.root.len += 1;
@@ -1420,6 +1431,9 @@ impl Command {
         // A parent always occurs before any of its descendants.
         let offset = self.len + 1;
         self.children[self.len] = child.root;
+        let display = self.root.help.take_order();
+        if child.root.help.explicit_order { self.root.help.ordered = true; }
+        else { self.children[self.len].help.display = display; }
         self.children[self.len].index = offset;
         self.len += 1;
         let mut i = 0usize;
@@ -1625,7 +1639,7 @@ impl Command {
             return Err(self.root.error(ErrorKind::InvalidSubcommand, error.offset, error.command));
         }
         let long = match output {
-            Output::Help => error.long && (!self.node(id).help.custom() || self.has_long_help(id)),
+            Output::Help => error.long && (!(self.node(id).help.custom() || self.grouped_help(id)) || self.has_long_help(id)),
             _ => error.long,
         };
         self.render(id, out, output, long)
@@ -1678,7 +1692,15 @@ impl Command {
             child += 1;
         }
         let mut line = Line { buf: [0u8; N], len: 0, full: false };
-        if full && spec.help.custom() { return self.custom_help(id, long, out); }
+        if full && (spec.help.custom() || self.grouped_help(id)) { return self.custom_help(id, long, out); }
+        if !full && !topic && !version && self.grouped_help(id) {
+            line.text(b"Usage: ");
+            self.synopsis(id, &mut line);
+            if line.full { return Err(spec.error(ErrorKind::BufferTooSmall, 0, Text::empty())); }
+            let mut i = 0usize;
+            while i < line.len { out[i] = line.buf[i]; i += 1; }
+            return Ok(line.len);
+        }
         if full { spec.help.before(&mut line, long); }
         if topic {
             line.text(b"Print this message or the help of the given subcommand(s)\n\nUsage: ");
@@ -1749,7 +1771,7 @@ impl Command {
             }
             spec.write_groups(&mut line);
             if visible || spec.external {
-                if spec.required { line.text(b" <COMMAND>"); } else { line.text(b" [COMMAND]"); }
+                spec.help.command_label(&mut line, spec.required);
             }
             line.byte(b'\n');
             if full {
@@ -1922,6 +1944,7 @@ impl<'a> Subcommands<'a> {
 impl<'a> Subcommand<'a> {
     pub fn get_short_flag(&self) -> Result<u8, crate::parser::Missing> { self.tree.node(self.id).flags.get_short() }
     pub fn get_long_flag(&self) -> Result<&Text, crate::parser::Missing> { self.tree.node(self.id).flags.get_long() }
+    pub fn get_display_order(&self) -> usize { self.tree.node(self.id).help.display }
     pub fn get_name(&self) -> &'a Text { &self.tree.node(self.id).name }
     pub fn has_subcommands(&self) -> bool { self.tree.has_children(self.id) }
     pub fn get_subcommands(&self) -> Subcommands<'a> {
