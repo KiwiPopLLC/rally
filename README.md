@@ -471,3 +471,15 @@ only and do not protect sensitive input.
 free the built-in short and long names for custom arguments. These
 settings apply to child commands regardless of builder order. Calling
 `render_help` directly still works. See [nested tests](tests/nested.rt).
+
+### Multiple argument rules
+
+Repeated `conflicts_with` and `requires_arg` calls accumulate up to four
+distinct targets each. For a list use `conflicts_with_all`, `requires_all`
+or `overrides_with_all` with a borrowed array of `Text::from(b"id")`.
+Use that same array form for `required_unless_present_all` and
+`required_unless_present_any`. Either exemption can waive the requirement.
+`required_if_eq_all` and `required_if_eq_any` take arrays of (ID, value)
+pairs. `requires_ifs` takes (value, ID) pairs. Each pair or exemption
+uses one of the four conditional slots. Unknown IDs and capacity overflow
+produce `InvalidDefinition`. See [the combinations tested](tests/conditions.rt).

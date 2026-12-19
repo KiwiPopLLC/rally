@@ -10,6 +10,7 @@ fn missing<const N: usize>(cmd: &Command, bytes: &[u8; N]) -> bool {
 }
 
 pub fn run() -> u8 {
+    let matrix = relations(); if matrix != 0 { return matrix; }
     let code = raw_values();
     if code != 0 { return code; }
     let rc = conditional_defaults();
@@ -116,4 +117,67 @@ fn raw_values() -> u8 {
     };
     let mut raw = match long.get_raw(b"p") { Ok(v) => v, _ => return 127 };
     match raw.next() { Err(rally::RawError::TooLong(5)) => 0, _ => 128 }
+}
+
+// Cases enumerated by a, b, c and x in increasing bit order.
+fn matrix(x: Arg, expected: &[u8; 16]) -> bool {
+    let command = Command::new(b"t").arg(x)
+        .arg(Arg::new(b"a").short(b'a').action(ArgAction::SetTrue))
+        .arg(Arg::new(b"b").short(b'b').action(ArgAction::SetTrue))
+        .arg(Arg::new(b"c").short(b'c').action(ArgAction::SetTrue));
+    let mut bits = 0usize;
+    while bits < 16 {
+        let mut line = [b' '; 13];
+        line[0] = b't';
+        let mut n = 1usize;
+        let mut mask = 1usize;
+        let mut i = 0usize;
+        while i < 4 {
+            if bits & mask != 0 {
+                line[n + 1] = b'-';
+                line[n + 2] = b"abcx"[i];
+                n += 3;
+            }
+            mask *= 2;
+            i += 1;
+        }
+        let got = match command.try_get_matches_from_prefix(&line, n) {
+            Ok(_) => b'O',
+            Err(Error { kind: ErrorKind::MissingRequiredArgument, .. }) => b'M',
+            Err(Error { kind: ErrorKind::ArgumentConflict, .. }) => b'C',
+            _ => return false,
+        };
+        if got != expected[bits] { return false; }
+        bits += 1;
+    }
+    true
+}
+
+fn relations() -> u8 {
+    use rally::Text;
+    let x = Arg::new(b"x").short(b'x').action(ArgAction::SetTrue);
+    let a = Text::from(b"a");
+    let b = Text::from(b"b");
+    let c = Text::from(b"c");
+    let yes = Text::from(b"true");
+    if !matrix(x.required_unless_present_all(&[a,b]).required_unless_present(b"c"),
+        b"MMMOOOOOOOOOOOOO") { return 111; }
+    if !matrix(x.required_if_eq_all(&[(a,yes),(b,yes)]).required_if_eq(b"c", b"true"),
+        b"OOOMMMMMOOOOOOOO") { return 112; }
+    if !matrix(x.requires_arg(b"a").requires_arg(b"b"), b"OOOOOOOOMMMOMMMO") { return 113; }
+    if !matrix(x.conflicts_with(b"a").conflicts_with(b"b"), b"OOOOOOOOOCCCOCCC") { return 114; }
+    if !matrix(x.required(true).conflicts_with_all(&[a,b]), b"MOOOMOOOOCCCOCCC") { return 115; }
+    if !matrix(x.requires_all(&[a,b]), b"OOOOOOOOMMMOMMMO") { return 116; }
+    if !matrix(x.requires_ifs(&[(yes,a),(yes,b)]), b"OOOOOOOOMMMOMMMO") { return 117; }
+    if !matrix(x.required_unless_present_any(&[a,b,c]), b"MOOOOOOOOOOOOOOO") { return 118; }
+    if !matrix(x.required_if_eq_any(&[(a,yes),(b,yes)]), b"OMMMOMMMOOOOOOOO") { return 119; }
+    if !matrix(x.overrides_with_all(&[a,b]), b"OOOOOOOOOOOOOOOO") { return 120; }
+    let bad = Command::new(b"t")
+        .arg(x.requires_all(&[a,b,c,Text::from(b"d"),Text::from(b"e")]))
+        .arg(Arg::new(b"a").short(b'a')).arg(Arg::new(b"b").short(b'b'))
+        .arg(Arg::new(b"c").short(b'c')).arg(Arg::new(b"d").short(b'd'))
+        .arg(Arg::new(b"e").short(b'e'));
+    match bad.try_get_matches_from(b"t") {
+        Err(Error { kind: ErrorKind::InvalidDefinition, .. }) => 0, _ => 121,
+    }
 }

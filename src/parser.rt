@@ -289,7 +289,7 @@ impl Matches {
         while i < spec.len {
             let other = &spec.args[i];
             if (arg.overrides(&other.id) || other.overrides(&arg.id)
-                || arg.conflict.same(&other.id) || other.conflict.same(&arg.id))
+                || arg.conflicts(&other.id) || other.conflicts(&arg.id))
                 && self.explicit(&other.id) { return true; }
             i += 1;
         }
@@ -469,6 +469,10 @@ impl Matches {
     }
 
     fn needed(&self, arg: &Arg) -> bool {
+        let mut all_required = false;
+        let mut all_match = true;
+        let mut all_unless = false;
+        let mut all_present = true;
         let mut unless = false;
         let mut exempt = false;
         let mut i = 0usize;
@@ -476,6 +480,14 @@ impl Matches {
             let c = &arg.conditions[i];
             match c.trigger {
                 Trigger::RequiredIf => if self.matches_raw(&c.id, &c.value) { return true; },
+                Trigger::RequiredAll => {
+                    all_required = true;
+                    if !self.matches_raw(&c.id, &c.value) { all_match = false; }
+                },
+                Trigger::UnlessAll => {
+                    all_unless = true;
+                    if !self.explicit(&c.id) { all_present = false; }
+                },
                 Trigger::Unless => {
                     unless = true;
                     if self.explicit(&c.id) { exempt = true; }
@@ -484,7 +496,8 @@ impl Matches {
             }
             i += 1;
         }
-        arg.required || (unless && !exempt)
+        arg.required || (all_required && all_match)
+            || ((unless || all_unless) && !exempt && !(all_unless && all_present))
     }
 
     pub(crate) fn finish(&mut self, spec: &Spec, end: usize, child: bool) -> Result<(), Error> {
@@ -519,11 +532,19 @@ impl Matches {
             let arg = &spec.args[i];
             if let Ok(index) = self.find(&arg.id) {
                 let offset = self.hits[index].offset;
-                if arg.conflict.len != 0 && self.explicit(&arg.conflict) {
-                    return Err(spec.error(ErrorKind::ArgumentConflict, offset, arg.id));
+                let mut k = 0usize;
+                while k < 4 && arg.conflict[k].len > 0 {
+                    if self.explicit(&arg.conflict[k]) {
+                        return Err(spec.error(ErrorKind::ArgumentConflict, offset, arg.id));
+                    }
+                    k += 1;
                 }
-                if check_args && arg.dependency.len != 0 && !self.explicit(&arg.dependency) {
-                    return Err(spec.error(ErrorKind::MissingRequiredArgument, offset, arg.dependency));
+                k = 0;
+                while check_args && k < 4 && arg.dependency[k].len > 0 {
+                    if !self.explicit(&arg.dependency[k]) {
+                        return Err(spec.error(ErrorKind::MissingRequiredArgument, offset, arg.dependency[k]));
+                    }
+                    k += 1;
                 }
                 let mut j = 0usize;
                 while check_args && j < arg.condition_count {

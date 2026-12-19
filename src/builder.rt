@@ -12,7 +12,7 @@ pub struct Text {
 impl Text {
     pub(crate) fn empty() -> Text { Text { bytes: [0u8; 48], len: 0, valid: true } }
 
-    pub(crate) fn from<const N: usize>(bytes: &[u8; N]) -> Text {
+    pub fn from<const N: usize>(bytes: &[u8; N]) -> Text {
         Text::read(bytes, 0, N)
     }
 
@@ -161,7 +161,7 @@ impl ValueParser {
 }
 
 #[derive(Copy, Drop)]
-pub(crate) enum Trigger { RequiredIf, Unless, RequiresIf, DefaultIf(bool, DefaultValue) }
+pub(crate) enum Trigger { RequiredIf, RequiredAll, Unless, UnlessAll, RequiresIf, DefaultIf(bool, DefaultValue) }
 
 #[derive(Copy, Drop)]
 pub enum ArgPredicate { IsPresent, Equals(Text) }
@@ -208,10 +208,10 @@ pub struct Arg {
     pub(crate) required: bool,
     overrides: [Text; 4],
     override_count: usize,
-    pub(crate) conflict: Text,
+    pub(crate) conflict: [Text; 4],
     pub(crate) conditions: [Condition; 4],
     pub(crate) condition_count: usize,
-    pub(crate) dependency: Text,
+    pub(crate) dependency: [Text; 4],
     pub(crate) env: Text,
     pub(crate) default: Text,
     pub(crate) has_default: bool,
@@ -240,10 +240,10 @@ impl Arg {
             aliases: [Text::empty(); 4], alias_count: 0, visible: [false; 4],
             short_aliases: [0u8; 4], short_count: 0,
             overrides: [Text::empty(); 4], override_count: 0,
-            exclusive: false, shared: false, inherited: false, parser: ValueParser::String, required: false, conflict: Text::empty(),
+            exclusive: false, shared: false, inherited: false, parser: ValueParser::String, required: false, conflict: [Text::empty(); 4],
             conditions: [Condition { trigger: Trigger::Unless, id: Text::empty(), value: Text::empty() }; 4],
             condition_count: 0,
-            dependency: Text::empty(), env: Text::empty(), default: Text::empty(), has_default: false,
+            dependency: [Text::empty(); 4], env: Text::empty(), default: Text::empty(), has_default: false,
             min_words: 1, max_words: 1, delimiter: 0, hidden: false, hide_default: false, last: false, trailing: false, allow_hyphens: false, negative: false, fold_case: false, terminator: Text::empty(), equals: false, value_name: name, help: Text::empty(), valid: true,
         }
     }
@@ -431,8 +431,11 @@ impl Arg {
         self
     }
 
-    pub fn overrides_with<const N: usize>(mut self, id: &[u8; N]) -> Arg {
-        let key = Text::from(id);
+    pub fn overrides_with<const N: usize>(self, id: &[u8; N]) -> Arg {
+        self.override_id(Text::from(id))
+    }
+
+    fn override_id(mut self, key: Text) -> Arg {
         if !key.label() || self.override_count == 4 { self.valid = false; return self; }
         self.overrides[self.override_count] = key;
         self.override_count += 1;
@@ -448,16 +451,37 @@ impl Arg {
         false
     }
 
-    pub fn conflicts_with<const N: usize>(mut self, id: &[u8; N]) -> Arg {
-        self.conflict = Text::from(id);
-        if !self.conflict.label() { self.valid = false; }
+    fn relation(mut self, id: Text, conflict: bool) -> Arg {
+        if !id.label() || self.id.same(&id) { self.valid = false; return self; }
+        let mut i = 0usize;
+        while i < 4 {
+            let existing = if conflict { self.conflict[i] } else { self.dependency[i] };
+            if existing.same(&id) { return self; }
+            if existing.len == 0 {
+                if conflict { self.conflict[i] = id; } else { self.dependency[i] = id; }
+                return self;
+            }
+            i += 1;
+        }
+        self.valid = false;
         self
     }
 
-    pub fn requires_arg<const N: usize>(mut self, id: &[u8; N]) -> Arg {
-        self.dependency = Text::from(id);
-        if !self.dependency.label() { self.valid = false; }
-        self
+    pub(crate) fn conflicts(&self, id: &Text) -> bool {
+        let mut i = 0usize;
+        while i < 4 && self.conflict[i].len > 0 {
+            if self.conflict[i].same(id) { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    pub fn conflicts_with<const N: usize>(self, id: &[u8; N]) -> Arg {
+        self.relation(Text::from(id), true)
+    }
+
+    pub fn requires_arg<const N: usize>(self, id: &[u8; N]) -> Arg {
+        self.relation(Text::from(id), false)
     }
 
     fn condition(mut self, trigger: Trigger, id: Text, value: Text) -> Arg {
@@ -480,6 +504,78 @@ impl Arg {
 
     pub fn requires_if<const N: usize, const M: usize>(self, value: &[u8; N], id: &[u8; M]) -> Arg {
         self.condition(Trigger::RequiresIf, Text::from(id), Text::from(value))
+    }
+
+    pub fn conflicts_with_all<const N: usize>(mut self, ids: &[Text; N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.relation(ids[i], true);
+            i += 1;
+        }
+        self
+    }
+
+    pub fn requires_all<const N: usize>(mut self, ids: &[Text; N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.relation(ids[i], false);
+            i += 1;
+        }
+        self
+    }
+
+    pub fn overrides_with_all<const N: usize>(mut self, ids: &[Text; N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.override_id(ids[i]);
+            i += 1;
+        }
+        self
+    }
+
+    pub fn required_unless_present_all<const N: usize>(mut self, ids: &[Text; N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.condition(Trigger::UnlessAll, ids[i], Text::empty());
+            i += 1;
+        }
+        self
+    }
+
+    pub fn required_unless_present_any<const N: usize>(mut self, ids: &[Text; N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.condition(Trigger::Unless, ids[i], Text::empty());
+            i += 1;
+        }
+        self
+    }
+
+    pub fn required_if_eq_all<const N: usize>(mut self, ids: &[(Text, Text); N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.condition(Trigger::RequiredAll, ids[i].0, ids[i].1);
+            i += 1;
+        }
+        self
+    }
+
+    pub fn required_if_eq_any<const N: usize>(mut self, ids: &[(Text, Text); N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.condition(Trigger::RequiredIf, ids[i].0, ids[i].1);
+            i += 1;
+        }
+        self
+    }
+
+    pub fn requires_ifs<const N: usize>(mut self, ids: &[(Text, Text); N]) -> Arg {
+        let mut i = 0usize;
+        while i < N {
+            self = self.condition(Trigger::RequiresIf, ids[i].1, ids[i].0);
+            i += 1;
+        }
+        self
     }
 
     fn appends(&self) -> bool { match self.action { ArgAction::Append => true, _ => false } }
@@ -512,8 +608,6 @@ impl Arg {
             if self.short == self.short_aliases[i] { return false; }
             i += 1;
         }
-        if self.conflict.same(&self.id) || self.dependency.same(&self.id) { return false; }
-        if self.conflict.len != 0 && self.conflict.same(&self.dependency) { return false; }
         if !self.action.takes_values() && (self.positional() || self.has_default) { return false; }
         if self.delimiter != 0 || self.terminator.len > 0 || self.negative {
             if !self.action.takes_values() { return false; }
@@ -820,8 +914,16 @@ impl Spec {
                 }
                 condition += 1;
             }
-            if arg.conflict.len > 0 && !self.contains(&arg.conflict) { return Err(invalid); }
-            if arg.dependency.len > 0 && !self.contains(&arg.dependency) { return Err(invalid); }
+            let mut relation = 0usize;
+            while relation < 4 {
+                let conflict = &arg.conflict[relation];
+                let dependency = &arg.dependency[relation];
+                if conflict.len > 0 && !self.contains(conflict) { return Err(invalid); }
+                if dependency.len > 0 && (!self.contains(dependency) || arg.conflicts(dependency)) {
+                    return Err(invalid);
+                }
+                relation += 1;
+            }
             if arg.positional() {
                 if final_position || (!arg.last && (variable || (optional && arg.required))) { return Err(invalid); }
                 final_position = arg.last || arg.trailing;
