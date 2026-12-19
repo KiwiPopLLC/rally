@@ -248,24 +248,20 @@ digits, long numbers and bounded help output.
 
 ## Build and test
 
-All executable source, including the tests, is Rattle. The [crates](crates)
-file lists crate roots and their dependencies in the format read by the
-[pinned Rattle Stage 0 compiler](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/reference/stage0).
+Use the [self-hosted Rattle compiler at 3237c1496](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle#building-from-source) on `PATH`. The [crates](crates) manifest uses the local bootstrap core. Select `crates-process` to test argument and environment handling.
 
-Build AnTT for that revision. Set `ANTT` to its absolute executable path
-and `X86_MODEL` to the checkout’s `x86-model` directory. Use paths without
-spaces and a fresh `WORK` directory for each build. Point `SKIPPED` and
-`UNCOMPILED` at an empty file so unsupported items fail the build.
+Run from the repository root in Bash. The executable targets x86-64 Linux.
 
-From the repository root, invoke the compiler as
-`stage0.sh --unproved crates ./test-app`. Check that the compiler reports
-`skipped`, `uncompiled` and `stubs` are empty. Run `./test-app` on x86-64
-Linux or `qemu-x86_64 -cpu max ./test-app` on ARM Linux. A zero exit
-status means the tests passed. Stage 0 does not verify source contracts
-or borrowing. Use trusted local fixtures only.
+```bash
+manifest=crates
+mapfile -t inputs < <(sed 's/ /=/; s/ /,/g' "$manifest")
+rattle build --unproved --library-crates core --crate-name app --output ./test-app "${inputs[@]}"
+```
+
+Run `./test-app` on x86-64 Linux or `qemu-x86_64-static -cpu max ./test-app` on ARM64 Linux. A successful test exits with zero. This build skips proofs. Use trusted local inputs only.
 
 For the [process test](tests/process.rt), build [crates-process](crates-process)
-in a fresh work directory. Set `RALLY_LABEL` to `dog=kiwi` and
+with the same command. Set `RALLY_LABEL` to `dog=kiwi` and
 `RALLY_DEBUG` to `true`. Run with these additional inputs. An empty
 argument is a separate argument of length zero.
 
