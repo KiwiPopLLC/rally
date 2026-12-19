@@ -1,6 +1,6 @@
 //! Both front ends preserve byte offsets into the original input. NUL mode
 //! accepts argv entries containing spaces, including empty values.
-use crate::builder::{Arg, Command, Spec, Text};
+use crate::builder::{Arg, Command, LongMatch, Spec, Text};
 use crate::error::{Error, ErrorKind};
 use crate::parser::{ArgMatches, Matches, ValueSource};
 use crate::{Word, next, matches};
@@ -102,20 +102,14 @@ impl<'a, const N: usize> Input<'a, N> {
 
     // Check before mutating hits. An unknown switch can start a trailing
     // argument, but recognized flags still take precedence before it.
-    fn known_switch(&self, spec: &Spec, token: &Word) -> bool {
+    fn known_switch(&self, spec: &Spec, token: &Word, infer: bool) -> bool {
         let mut j = token.start + 1;
         if self.bytes[j] == b'-' {
             let start = j + 1;
             let mut end = start;
             while end < token.end && self.bytes[end] != b'=' { end += 1; }
             let name = Text::read(self.bytes, start, end);
-            if name.is(b"help") || (spec.version.len != 0 && name.is(b"version")) { return true; }
-            let mut i = 0usize;
-            while i < spec.len {
-                if spec.args[i].has_long(&name) { return true; }
-                i += 1;
-            }
-            return false;
+            return match spec.resolve_long(&name, infer) { LongMatch::Unknown => false, _ => true };
         }
         while j < token.end {
             let flag = self.bytes[j];
@@ -129,29 +123,27 @@ impl<'a, const N: usize> Input<'a, N> {
         true
     }
 
-    fn long(&mut self, spec: &Spec, hits: &mut Matches, token: &Word) -> Result<(), Error> {
+    fn long(&mut self, spec: &Spec, hits: &mut Matches, token: &Word, infer: bool) -> Result<(), Error> {
         let start = token.start + 2;
         let mut end = start;
         while end < token.end && self.bytes[end] != b'=' { end += 1; }
-        let word = Word { start, end };
-        if end == token.end && matches(self.bytes, &word, b"help") {
-            return Err(spec.error(ErrorKind::DisplayHelp, token.start, Text::empty()));
-        }
-        if end == token.end && spec.version.len != 0 && matches(self.bytes, &word, b"version") {
-            return Err(spec.error(ErrorKind::DisplayVersion, token.start, Text::empty()));
-        }
         let name = Text::read(self.bytes, start, end);
-        let mut i = 0usize;
-        while i < spec.len {
-            let arg = &spec.args[i];
-            if arg.has_long(&name) {
-                if arg.action.takes_values() { return self.value(spec, arg, hits, token, end); }
-                if end != token.end { return Err(spec.error(ErrorKind::TooManyValues, end, arg.id)); }
-                return hits.flag(spec, arg, token.start);
+        let index = match spec.resolve_long(&name, infer) {
+            LongMatch::Argument(i) => i,
+            LongMatch::Unknown => return Err(spec.error(ErrorKind::UnknownArgument, token.start, name)),
+            LongMatch::Help => {
+                if end != token.end { return Err(spec.error(ErrorKind::TooManyValues, end, name)); }
+                return Err(spec.error(ErrorKind::DisplayHelp, token.start, Text::empty()));
             }
-            i += 1;
-        }
-        Err(spec.error(ErrorKind::UnknownArgument, token.start, Text::read(self.bytes, start, end)))
+            LongMatch::Version => {
+                if end != token.end { return Err(spec.error(ErrorKind::TooManyValues, end, name)); }
+                return Err(spec.error(ErrorKind::DisplayVersion, token.start, Text::empty()));
+            }
+        };
+        let arg = &spec.args[index];
+        if arg.action.takes_values() { return self.value(spec, arg, hits, token, end); }
+        if end != token.end { return Err(spec.error(ErrorKind::TooManyValues, end, arg.id)); }
+        hits.flag(spec, arg, token.start)
     }
 
     fn short(&mut self, spec: &Spec, hits: &mut Matches, token: &Word) -> Result<(), Error> {
@@ -182,6 +174,7 @@ impl<'a, const N: usize> Input<'a, N> {
             return Err(command.root.error(ErrorKind::UnknownCommand, first.start, Text::empty()));
         }
         let mut id = 0usize;
+        let mut infer = command.root.infer_long;
         let mut path = [0usize; 9];
         let mut result = ArgMatches::new(command.root.name);
         result.levels[0].override_self = command.root.override_self;
@@ -194,6 +187,7 @@ impl<'a, const N: usize> Input<'a, N> {
                 let child = command.find_child(id, self.bytes, &word);
                 if child != 0 {
                     id = child;
+                    infer = infer || command.node(id).infer_long;
                     result.depth += 1;
                     path[result.depth] = id;
                     result.levels[result.depth].override_self =
@@ -223,9 +217,9 @@ impl<'a, const N: usize> Input<'a, N> {
             if options && word.end - word.start > 1 && self.bytes[word.start] == b'-'
                 && !(i < spec.len && !spec.args[i].last &&
                     ((spec.args[i].negative && self.negative(&word))
-                    || (spec.args[i].allow_hyphens && !self.known_switch(spec, &word)))) {
+                    || (spec.args[i].allow_hyphens && !self.known_switch(spec, &word, infer)))) {
                 if self.bytes[word.start + 1] == b'-' {
-                    if let Err(e) = self.long(spec, hits, &word) { return Err(e); }
+                    if let Err(e) = self.long(spec, hits, &word, infer) { return Err(e); }
                 } else {
                     if let Err(e) = self.short(spec, hits, &word) { return Err(e); }
                 }

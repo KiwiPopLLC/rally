@@ -452,3 +452,9 @@ everything after its first value through as data, including flags and
 literal `--`. With `allow_hyphen_values(true)`, an unrecognized switch
 can start the tail. Recognized options still work before it. The usual
 arity and 24-value limits apply. See [the boundary tests](tests/arity.rt).
+
+`Command::infer_long_args(true)` enables unambiguous long-option prefixes
+on the command and its descendants. Exact names and aliases take priority.
+Several aliases on one argument count as one candidate. Built-in help
+and version participate when present. Ambiguous prefixes return
+`ErrorKind::UnknownArgument`. This is independent of subcommand inference.

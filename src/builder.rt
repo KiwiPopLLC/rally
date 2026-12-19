@@ -300,6 +300,18 @@ impl Arg {
         false
     }
 
+    fn long_prefix(&self, word: &Text) -> bool {
+        if !word.valid || word.len == 0 { return false; }
+        let range = Word { start: 0, end: word.len };
+        if word.len <= self.long.len && word.matches(&self.long.bytes, &range) { return true; }
+        let mut i = 0usize;
+        while i < self.alias_count {
+            if word.len <= self.aliases[i].len && word.matches(&self.aliases[i].bytes, &range) { return true; }
+            i += 1;
+        }
+        false
+    }
+
     pub(crate) fn has_long(&self, name: &Text) -> bool {
         if name.len == 0 { return false; }
         if self.long.same(name) { return true; }
@@ -627,6 +639,7 @@ pub(crate) struct Spec {
     visible: [bool; 4],
     alias_count: usize,
     infer: bool,
+    pub(crate) infer_long: bool,
     pub(crate) help_if_empty: bool,
     pub(crate) negate_requirements: bool,
     pub(crate) override_self: bool,
@@ -646,7 +659,7 @@ pub(crate) struct Spec {
 impl Spec {
     fn new(name: Text) -> Spec {
         Spec {
-            aliases: [Text::empty(); 4], visible: [false; 4], alias_count: 0, infer: false,
+            aliases: [Text::empty(); 4], visible: [false; 4], alias_count: 0, infer: false, infer_long: false,
             help_if_empty: false, negate_requirements: false,
             override_self: false, parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
             groups: [ArgGroup::new(b""); 4], group_count: 0,
@@ -676,6 +689,35 @@ impl Spec {
             i += 1;
         }
         false
+    }
+
+    pub(crate) fn resolve_long(&self, name: &Text, infer: bool) -> LongMatch {
+        if name.is(b"help") { return LongMatch::Help; }
+        if self.version.len != 0 && name.is(b"version") { return LongMatch::Version; }
+        let mut candidate = LongMatch::Unknown;
+        let mut count = 0usize;
+        let mut i = 0usize;
+        while i < self.len {
+            let arg = &self.args[i];
+            if arg.has_long(name) { return LongMatch::Argument(i); }
+            if infer && arg.long_prefix(name) {
+                candidate = LongMatch::Argument(i);
+                count += 1;
+            }
+            i += 1;
+        }
+        if infer && name.valid && name.len != 0 {
+            let range = Word { start: 0, end: name.len };
+            if name.len <= 4 && name.matches(b"help", &range) {
+                candidate = LongMatch::Help;
+                count += 1;
+            }
+            if self.version.len != 0 && name.len <= 7 && name.matches(b"version", &range) {
+                candidate = LongMatch::Version;
+                count += 1;
+            }
+        }
+        if count == 1 { candidate } else { LongMatch::Unknown }
     }
 
     fn prefix(&self, word: &Text) -> bool {
@@ -860,6 +902,8 @@ impl Command {
         self
     }
 
+    pub fn infer_long_args(mut self, yes: bool) -> Command { self.root.infer_long = yes; self }
+    pub fn is_infer_long_args_set(&self) -> bool { self.root.infer_long }
     pub fn infer_subcommands(mut self, yes: bool) -> Command { self.root.infer = yes; self }
     pub fn is_infer_subcommands_set(&self) -> bool { self.root.infer }
     pub fn alias<const N: usize>(self, name: &[u8; N]) -> Command {
@@ -1231,3 +1275,7 @@ impl Command {
         root.find_subcommand(name)
     }
 }
+
+
+#[derive(Drop)]
+pub(crate) enum LongMatch { Argument(usize), Help, Version, Unknown }

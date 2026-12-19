@@ -98,6 +98,7 @@ fn bounds() -> u8 {
 }
 
 pub fn run() -> u8 {
+    let rc = inferred_options(); if rc != 0 { return rc; }
     let code = aliases();
     if code != 0 { return code; }
     let app = tools();
@@ -156,4 +157,28 @@ fn aliases() -> u8 {
     let strict = Command::new(b"t").subcommand(Command::new(b"install").alias(b"add"));
     if selected_install(&strict, b"t ad") || !selected_install(&strict, b"t add") { return 169; }
     0
+}
+
+fn inferred_options() -> u8 {
+    let cmd = Command::new(b"t").infer_long_args(true)
+        .arg(Arg::new(b"out").long(b"output").alias(b"outlier").visible_alias(b"write"))
+        .arg(Arg::new(b"other").long(b"other")).arg(Arg::new(b"opt").long(b"opt"))
+        .arg(Arg::new(b"option").long(b"option"))
+        .subcommand(Command::new(b"do").arg(Arg::new(b"sub").long(b"suboption")));
+    if !cmd.is_infer_long_args_set() { return 191; }
+    let m = match cmd.try_get_matches_from(b"t --out=x --opt y do --sub=z") { Ok(m) => m, _ => return 192 };
+    match m.get_one(b"out") { Ok(Value::Text(t)) => if !t.is(b"x") { return 193; }, _ => return 194 }
+    if !m.contains_id(b"opt") || m.contains_id(b"option") { return 195; }
+    let child = match m.subcommand_matches(b"do") { Ok(v) => v, _ => return 196 };
+    if !child.contains_id(b"sub") { return 197; }
+    match cmd.try_get_matches_from(b"t --wr x") { Ok(m) => if !m.contains_id(b"out") { return 198; }, _ => return 199 }
+    match cmd.try_get_matches_from(b"t --o x") {
+        Err(e) => match e.kind { ErrorKind::UnknownArgument => {}, _ => return 200 }, _ => return 201,
+    }
+    match cmd.try_get_matches_from(b"t --he=x") {
+        Err(e) => match e.kind { ErrorKind::TooManyValues => {}, _ => return 204 }, _ => return 205,
+    }
+    match cmd.try_get_matches_from(b"t --he") {
+        Err(e) => match e.kind { ErrorKind::DisplayHelp => 0, _ => 202 }, _ => 203,
+    }
 }
