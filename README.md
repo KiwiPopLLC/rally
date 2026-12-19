@@ -3,6 +3,8 @@
 Rally provides a bounded command builder for [Rattle](https://github.com/anthropics/rattle)
 and a small typed parser for server configuration.
 
+[Clap compatibility and remaining differences](PARITY.md)
+
 ## Building commands
 
 Import `rally::builder::Command` for the general builder. The original
