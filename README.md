@@ -362,3 +362,16 @@ occurrence returns `WrongNumberOfValues` for an exact count and
 The total limit of 24 values applies after splitting. Variable-length
 positionals must be last. Defaults and environment inputs remain single
 strings with optional delimiter splitting. See [arity tests](tests/arity.rt).
+
+### Subcommand aliases
+
+Use `Command::alias` for a hidden spelling or `visible_alias` to also
+list it in parent help. Each command accepts four aliases. Siblings
+must have distinct names and aliases. Both `find_subcommand` and
+`render_subcommand_help` understand aliases. Matches and usage retain
+canonical names at every depth.
+
+`infer_subcommands(true)` enables unambiguous prefixes for names and
+aliases in the command and its descendants. An exact name or alias
+takes priority. Prefixes do not affect `find_subcommand`. See the
+[nested examples](tests/nested.rt).

@@ -507,6 +507,10 @@ impl ArgGroup {
 
 #[derive(Copy, Drop)]
 pub(crate) struct Spec {
+    aliases: [Text; 4],
+    visible: [bool; 4],
+    alias_count: usize,
+    infer: bool,
     pub(crate) override_self: bool,
     pub(crate) groups: [ArgGroup; 4],
     pub(crate) group_count: usize,
@@ -524,6 +528,7 @@ pub(crate) struct Spec {
 impl Spec {
     fn new(name: Text) -> Spec {
         Spec {
+            aliases: [Text::empty(); 4], visible: [false; 4], alias_count: 0, infer: false,
             override_self: false, parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
             groups: [ArgGroup::new(b""); 4], group_count: 0,
             args: [Arg::new(b""); 8], len: 0, valid: true,
@@ -532,6 +537,38 @@ impl Spec {
 
     pub(crate) fn error(&self, kind: ErrorKind, offset: usize, argument: Text) -> Error {
         Error { kind, argument, offset, command: self.name }
+    }
+
+    fn named(&self, name: &Text) -> bool {
+        if self.name.same(name) { return true; }
+        let mut i = 0usize;
+        while i < self.alias_count {
+            if self.aliases[i].same(name) { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    fn overlaps_command(&self, other: &Spec) -> bool {
+        if other.named(&self.name) { return true; }
+        let mut i = 0usize;
+        while i < self.alias_count {
+            if other.named(&self.aliases[i]) { return true; }
+            i += 1;
+        }
+        false
+    }
+
+    fn prefix(&self, word: &Text) -> bool {
+        if !word.valid || word.len == 0 { return false; }
+        let range = Word { start: 0, end: word.len };
+        if word.len <= self.name.len && word.matches(&self.name.bytes, &range) { return true; }
+        let mut i = 0usize;
+        while i < self.alias_count {
+            if word.len <= self.aliases[i].len && word.matches(&self.aliases[i].bytes, &range) { return true; }
+            i += 1;
+        }
+        false
     }
 
     fn required_group_member(&self, id: &Text) -> bool {
@@ -553,6 +590,13 @@ impl Spec {
     }
 
     fn validate(&self) -> Result<(), Error> {
+        let mut alias = 0usize;
+        while alias < self.alias_count {
+            if self.name.same(&self.aliases[alias]) {
+                return Err(self.error(ErrorKind::InvalidDefinition, 0, self.name));
+            }
+            alias += 1;
+        }
         if !self.valid || !self.name.label() || !self.version.valid || !self.about.valid {
             return Err(self.error(ErrorKind::InvalidDefinition, 0, self.name));
         }
@@ -682,6 +726,26 @@ impl Command {
         self
     }
 
+    pub fn infer_subcommands(mut self, yes: bool) -> Command { self.root.infer = yes; self }
+    pub fn is_infer_subcommands_set(&self) -> bool { self.root.infer }
+    pub fn alias<const N: usize>(self, name: &[u8; N]) -> Command {
+        self.add_command_alias(Text::from(name), false)
+    }
+    pub fn visible_alias<const N: usize>(self, name: &[u8; N]) -> Command {
+        self.add_command_alias(Text::from(name), true)
+    }
+    fn add_command_alias(mut self, name: Text, visible: bool) -> Command {
+        let n = self.root.alias_count;
+        if n >= 4 || !name.label() || self.root.named(&name) {
+            self.root.valid = false;
+            return self;
+        }
+        self.root.aliases[n] = name;
+        self.root.visible[n] = visible;
+        self.root.alias_count += 1;
+        self
+    }
+
     pub fn subcommand(mut self, child: Command) -> Command {
         if child.len >= 8 - self.len {
             self.root.valid = false;
@@ -735,13 +799,30 @@ impl Command {
 
     pub(crate) fn find_child<const N: usize>(&self, parent: usize, bytes: &[u8; N], word: &Word)
         -> usize {
+        if parent > self.len { return 0; }
+        let name = Text::read(bytes, word.start, word.end);
+        let mut ancestor = parent;
+        let mut infer = self.root.infer;
+        while ancestor > 0 {
+            let spec = self.node(ancestor);
+            if spec.infer { infer = true; break; }
+            ancestor = spec.parent;
+        }
+        let mut candidate = 0usize;
+        let mut ambiguous = false;
         let mut i = 0usize;
         while i < self.len {
             let child = &self.children[i];
-            if child.parent == parent && child.name.matches(bytes, word) { return i + 1; }
+            if child.parent == parent {
+                if child.named(&name) { return i + 1; }
+                if infer && child.prefix(&name) {
+                    if candidate != 0 { ambiguous = true; }
+                    candidate = i + 1;
+                }
+            }
             i += 1;
         }
-        0
+        if ambiguous { 0 } else { candidate }
     }
 
     pub fn validate(&self) -> Result<(), Error> {
@@ -755,7 +836,7 @@ impl Command {
             let mut j = 1usize;
             while j < id {
                 let other = self.node(j);
-                if other.parent == node.parent && node.name.same(&other.name) {
+                if other.parent == node.parent && node.overlaps_command(other) {
                     return Err(self.node(node.parent).error(ErrorKind::InvalidDefinition, 0, node.name));
                 }
                 j += 1;
@@ -884,6 +965,17 @@ impl Command {
                         self.children[k].name.write(&mut line);
                         line.text(b"  ");
                         self.children[k].about.write(&mut line);
+                        let mut shown = false;
+                        let mut alias = 0usize;
+                        while alias < self.children[k].alias_count {
+                            if self.children[k].visible[alias] {
+                                if shown { line.text(b", "); } else { line.text(b" [aliases: "); }
+                                self.children[k].aliases[alias].write(&mut line);
+                                shown = true;
+                            }
+                            alias += 1;
+                        }
+                        if shown { line.byte(b']'); }
                         line.byte(b'\n');
                         k += 1;
                     }
@@ -977,7 +1069,7 @@ impl<'a> Subcommand<'a> {
     pub fn find_subcommand<const N: usize>(&self, name: &[u8; N]) -> Result<Subcommand<'a>, crate::parser::Missing> {
         let mut iter = self.get_subcommands();
         while let Ok(child) = iter.next() {
-            if child.get_name().is(name) { return Ok(child); }
+            if child.tree.node(child.id).named(&Text::from(name)) { return Ok(child); }
         }
         Err(crate::parser::Missing {})
     }

@@ -98,10 +98,62 @@ fn bounds() -> u8 {
 }
 
 pub fn run() -> u8 {
+    let code = aliases();
+    if code != 0 { return code; }
     let app = tools();
     let code = selected(&app);
     if code != 0 { return code; }
     let code = failures(&app);
     if code != 0 { return code; }
     bounds()
+}
+
+fn selected_install<const N: usize>(cmd: &Command, input: &[u8; N]) -> bool {
+    let m = match cmd.try_get_matches_from(input) { Ok(v) => v, _ => return false };
+    match m.subcommand_name() { Ok(n) => n.is(b"install"), _ => false }
+}
+
+fn contains<const N: usize>(out: &[u8; 512], n: usize, text: &[u8; N]) -> bool {
+    let mut i = 0usize;
+    while i + N <= n {
+        let mut j = 0usize;
+        while j < N && out[i + j] == text[j] { j += 1; }
+        if j == N { return true; }
+        i += 1;
+    }
+    false
+}
+
+fn aliases() -> u8 {
+    let cmd = Command::new(b"t").infer_subcommands(true)
+        .subcommand(Command::new(b"install").alias(b"add").visible_alias(b"setup")
+            .subcommand(Command::new(b"package").alias(b"pkg")))
+        .subcommand(Command::new(b"inspect").alias(b"info"));
+    if !cmd.is_infer_subcommands_set() { return 151; }
+    if !selected_install(&cmd, b"t add") || !selected_install(&cmd, b"t ad") { return 152; }
+    if !selected_install(&cmd, b"t se") || !selected_install(&cmd, b"t inst") { return 153; }
+    match cmd.try_get_matches_from(b"t in") {
+        Err(e) => match e.kind { ErrorKind::InvalidSubcommand => {}, _ => return 154 },
+        _ => return 155,
+    }
+    let m = match cmd.try_get_matches_from(b"t setup pac") { Ok(v) => v, _ => return 156 };
+    match m.command_at(2) { Ok((n, _)) => if !n.is(b"package") { return 157; }, _ => return 158 }
+    let sub = match cmd.find_subcommand(b"add") { Ok(s) => s, _ => return 159 };
+    if !sub.get_name().is(b"install") { return 160; }
+    if let Ok(_) = cmd.find_subcommand(b"inst") { return 161; }
+    if let Err(_) = sub.find_subcommand(b"pkg") { return 162; }
+    let mut out = [0u8; 512];
+    let n = match cmd.render_help(&mut out) { Ok(n) => n, _ => return 163 };
+    if !contains(&out, n, b"[aliases: setup]") || contains(&out, n, b"add") { return 164; }
+    let n = match cmd.render_subcommand_help(b"add pkg", &mut out) { Ok(n) => n, _ => return 165 };
+    if !contains(&out, n, b"t install package") { return 166; }
+    let collision = Command::new(b"t").subcommand(Command::new(b"install").alias(b"add"))
+        .subcommand(Command::new(b"add"));
+    if let Ok(_) = collision.validate() { return 167; }
+    let exact = Command::new(b"t").infer_subcommands(true)
+        .subcommand(Command::new(b"inspect")).subcommand(Command::new(b"install").alias(b"in"));
+    if !selected_install(&exact, b"t in") { return 168; }
+    let strict = Command::new(b"t").subcommand(Command::new(b"install").alias(b"add"));
+    if selected_install(&strict, b"t ad") || !selected_install(&strict, b"t add") { return 169; }
+    0
 }
