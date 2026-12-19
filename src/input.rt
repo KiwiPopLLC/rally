@@ -179,6 +179,7 @@ impl<'a, const N: usize> Input<'a, N> {
         let mut result = ArgMatches::new(command.root.name);
         result.levels[0].override_self = command.root.override_self;
         let mut options = true;
+        let mut external = false;
         while self.cursor < self.len {
             let word = self.word();
             if word.start == self.len { break; }
@@ -225,6 +226,25 @@ impl<'a, const N: usize> Input<'a, N> {
                 }
             } else {
                 if i >= spec.len || (options && spec.args[i].last) {
+                    if spec.external {
+                        let name = Text::read(self.bytes, word.start, word.end);
+                        if !name.valid() { return Err(spec.error(ErrorKind::TooLong, word.start, name)); }
+                        let level = result.depth + 1;
+                        result.names[level] = name;
+                        result.levels[level].external = true;
+                        external = true;
+                        // All subsequent tokens belong to the external command,
+                        // including its options, separators and empty argv entries.
+                        while self.cursor < self.len {
+                            let tail = self.word();
+                            if tail.start == self.len { break; }
+                            let value = Text::read(self.bytes, tail.start, tail.end);
+                            if let Err(e) = result.levels[level].forward(spec, value, tail.start) {
+                                return Err(e);
+                            }
+                        }
+                        break;
+                    }
                     let kind = if options && command.has_children(id) {
                         ErrorKind::InvalidSubcommand
                     } else { ErrorKind::UnknownArgument };
@@ -246,8 +266,11 @@ impl<'a, const N: usize> Input<'a, N> {
             if native {
                 if let Err(e) = hits.apply_process_env(spec) { return Err(e); }
             } else if let Err(e) = hits.apply_env(spec, env, env_len) { return Err(e); }
-            if let Err(e) = hits.finish(spec, self.len, level < result.depth) { return Err(e); }
+            if let Err(e) = hits.finish(spec, self.len, external || level < result.depth) { return Err(e); }
             level += 1;
+        }
+        if external {
+            if let Err(e) = result.finish_external(command.node(id)) { return Err(e); }
         }
         Ok(result)
     }

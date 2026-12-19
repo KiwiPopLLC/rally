@@ -744,6 +744,7 @@ pub(crate) struct Spec {
     no_version: bool,
     pub(crate) help_if_empty: bool,
     pub(crate) negate_requirements: bool,
+    pub(crate) external: bool,
     pub(crate) override_self: bool,
     pub(crate) groups: [ArgGroup; 4],
     pub(crate) group_count: usize,
@@ -763,7 +764,7 @@ impl Spec {
         Spec {
             aliases: [Text::empty(); 4], visible: [false; 4], alias_count: 0, infer: false, infer_long: false,
             hidden: false, no_help: false, no_version: false,
-            help_if_empty: false, negate_requirements: false,
+            help_if_empty: false, negate_requirements: false, external: false,
             override_self: false, parent: 0, required: false, name, version: Text::empty(), about: Text::empty(),
             groups: [ArgGroup::new(b""); 4], group_count: 0,
             args: [Arg::new(b""); 8], len: 0, valid: true,
@@ -1103,6 +1104,13 @@ impl Command {
     }
     pub fn is_subcommand_negates_reqs_set(&self) -> bool { self.root.negate_requirements }
 
+    pub fn allow_external_subcommands(mut self, yes: bool) -> Command {
+        self.root.external = yes;
+        self
+    }
+
+    pub fn is_allow_external_subcommands_set(&self) -> bool { self.root.external }
+
     pub fn subcommand_required(mut self, yes: bool) -> Command { self.root.required = yes; self }
 
     pub(crate) fn node(&self, id: usize) -> &Spec
@@ -1153,7 +1161,7 @@ impl Command {
         while id <= self.len {
             let node = self.node(id);
             if let Err(e) = node.validate(self.switches(id)) { return Err(e); }
-            if node.required && !self.has_children(id) {
+            if node.required && !node.external && !self.has_children(id) {
                 return Err(node.error(ErrorKind::InvalidDefinition, 0, node.name));
             }
             let mut j = 1usize;
@@ -1273,7 +1281,7 @@ impl Command {
                 }
                 g += 1;
             }
-            if visible {
+            if visible || spec.external {
                 if spec.required { line.text(b" <COMMAND>"); } else { line.text(b" [COMMAND]"); }
             }
             line.byte(b'\n');

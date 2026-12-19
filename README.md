@@ -483,3 +483,18 @@ Use that same array form for `required_unless_present_all` and
 pairs. `requires_ifs` takes (value, ID) pairs. Each pair or exemption
 uses one of the four conditional slots. Unknown IDs and capacity overflow
 produce `InvalidDefinition`. See [the combinations tested](tests/conditions.rt).
+
+### External subcommands
+
+`Command::allow_external_subcommands(true)` captures a name when neither
+a built-in subcommand nor an available positional accepts the token.
+`tool -- install foo` can explicitly bypass a built-in `install`. Read the
+selected name through `subcommand()` and the remaining tokens through
+the child's `get_raw(b"")` or `get_many(b"")`. The empty ID is present
+even for an empty tail. The argv interface preserves empty values and
+embedded spaces. Options after the name belong to the external command.
+Only parsing is performed. No executable is launched.
+
+Enable the setting separately on each parent. The external level accepts
+up to 24 values including inherited globals, with 48 bytes per name and
+argument. Values are raw bytes. No OS-string conversion is performed.

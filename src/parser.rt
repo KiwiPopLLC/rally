@@ -16,7 +16,7 @@ pub struct Missing {}
 struct Hit { fold_case: bool, raw: Text, first: bool, id: Text, value: Value, source: ValueSource, offset: usize }
 
 #[derive(Copy, Drop)]
-pub struct Matches { pub(crate) override_self: bool, hits: [Hit; 120], len: usize }
+pub struct Matches { pub(crate) external: bool, pub(crate) override_self: bool, hits: [Hit; 120], len: usize }
 
 #[derive(Drop)]
 pub struct Values<'a> { matches: &'a Matches, key: Text, index: usize, back: usize }
@@ -61,16 +61,16 @@ impl<'a> Values<'a> {
 
 #[derive(Drop)]
 pub struct ArgMatches {
-    pub(crate) levels: [Matches; 9],
-    pub(crate) names: [Text; 9],
+    pub(crate) levels: [Matches; 10],
+    pub(crate) names: [Text; 10],
     pub(crate) depth: usize,
 }
 
 impl ArgMatches {
     pub(crate) fn new(name: Text) -> ArgMatches {
-        let mut names = [Text::empty(); 9];
+        let mut names = [Text::empty(); 10];
         names[0] = name;
-        ArgMatches { levels: [Matches::new(); 9], names, depth: 0 }
+        ArgMatches { levels: [Matches::new(); 10], names, depth: 0 }
     }
 
     // Resolve command-line occurrences before applying the environment or
@@ -138,6 +138,30 @@ impl ArgMatches {
         Ok(())
     }
 
+    // An external command has no Spec. Only propagate globals after all
+    // known levels have resolved their defaults and environment values.
+    pub(crate) fn finish_external(&mut self, spec: &Spec) -> Result<(), Error> {
+        let mut i = 0usize;
+        let level = self.depth + 1;
+        while i < self.levels[self.depth].len {
+            let hit = self.levels[self.depth].hits[i];
+            let mut j = 0usize;
+            while j < spec.len {
+                if spec.args[j].shared && spec.args[j].id.same(&hit.id) {
+                    let dst = &mut self.levels[level];
+                    if dst.len >= 24 { return Err(spec.error(ErrorKind::TooManyValues, hit.offset, hit.id)); }
+                    dst.hits[dst.len] = hit;
+                    dst.len += 1;
+                    break;
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        self.depth = level;
+        Ok(())
+    }
+
     pub fn root(&self) -> &Matches { &self.levels[0] }
     pub fn depth(&self) -> usize { self.depth }
 
@@ -186,7 +210,16 @@ impl ArgMatches {
 impl Matches {
     fn new() -> Matches {
         let empty = Hit { fold_case: false, raw: Text::empty(), first: true, id: Text::empty(), value: Value::Bool(false), source: ValueSource::DefaultValue, offset: 0 };
-        Matches { override_self: false, hits: [empty; 120], len: 0 }
+        Matches { external: false, override_self: false, hits: [empty; 120], len: 0 }
+    }
+
+    pub(crate) fn forward(&mut self, spec: &Spec, value: Text, offset: usize) -> Result<(), Error> {
+        if !value.valid() { return Err(spec.error(ErrorKind::TooLong, offset, Text::empty())); }
+        if self.len >= 24 { return Err(spec.error(ErrorKind::TooManyValues, offset, Text::empty())); }
+        self.hits[self.len] = Hit { fold_case: false, raw: value, first: self.len == 0,
+            id: Text::empty(), value: Value::Text(value), source: ValueSource::CommandLine, offset };
+        self.len += 1;
+        Ok(())
     }
 
     pub(crate) fn find(&self, id: &Text) -> Result<usize, Missing> {
@@ -213,6 +246,7 @@ impl Matches {
     }
 
     pub fn contains_id<const N: usize>(&self, id: &[u8; N]) -> bool {
+        if N == 0 && self.external { return true; }
         match self.find(&Text::from(id)) { Ok(_) => true, Err(_) => false }
     }
 
@@ -243,6 +277,7 @@ impl Matches {
     }
 
     pub fn value_source<const N: usize>(&self, id: &[u8; N]) -> Result<ValueSource, Missing> {
+        if N == 0 && self.external { return Ok(ValueSource::CommandLine); }
         match self.find(&Text::from(id)) {
             Ok(i) => Ok(self.hits[i].source),
             Err(e) => Err(e),
@@ -873,7 +908,7 @@ macro_rules! raw_access {
         impl $ty {
             pub fn get_raw<const N: usize>(&self, id: &[u8; N]) -> Result<RawValues<'_>, Missing> {
                 let values = self.get_many(id);
-                if values.len() == 0 { return Err(Missing {}); }
+                if values.len() == 0 && !self.contains_id(id) { return Err(Missing {}); }
                 Ok(RawValues { values })
             }
             pub fn get_raw_occurrences<const N: usize>(&self, id: &[u8; N]) -> Result<RawOccurrences<'_>, Missing> {
