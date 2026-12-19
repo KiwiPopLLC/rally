@@ -65,6 +65,71 @@ impl ArgMatches {
         ArgMatches { levels: [Matches::new(); 9], names, depth: 0 }
     }
 
+    // Resolve command-line occurrences before applying the environment or
+    // defaults. Append and Count keep all hits from the deepest explicit level.
+    pub(crate) fn propagate(&mut self, cmd: &crate::builder::Command, path: &[usize; 9])
+        -> Result<(), Error> {
+        let mut owner = 0usize;
+        while owner < self.depth {
+            let spec = cmd.node(path[owner]);
+            let mut i = 0usize;
+            while i < spec.len {
+                let arg = &spec.args[i];
+                i += 1;
+                if !arg.shared || arg.inherited { continue; }
+                let mut last = owner;
+                let mut source = owner;
+                while last < self.depth {
+                    let child = cmd.node(path[last + 1]);
+                    let mut j = 0usize;
+                    while j < child.len && !child.args[j].id.same(&arg.id) { j += 1; }
+                    if j == child.len || !child.args[j].inherited { break; }
+                    last += 1;
+                    if self.levels[last].explicit(&arg.id) { source = last; }
+                }
+                if last == owner || !self.levels[source].explicit(&arg.id) { continue; }
+                let mut level = owner;
+                while level <= last {
+                    if level != source {
+                        let dst = &mut self.levels[level];
+                        dst.discard(&arg.id);
+                    }
+                    level += 1;
+                }
+                let mut h = 0usize;
+                while h < self.levels[source].len {
+                    let hit = self.levels[source].hits[h];
+                    h += 1;
+                    if !hit.id.same(&arg.id) { continue; }
+                    level = owner;
+                    while level <= last {
+                        if level != source {
+                            let dst = &mut self.levels[level];
+                            // Later global replacements may still remove old hits.
+                            // Use the empty group area until all winners are known.
+                            if dst.len >= 120 {
+                                return Err(cmd.node(path[level]).error(ErrorKind::TooManyValues, hit.offset, hit.id));
+                            }
+                            dst.hits[dst.len] = hit;
+                            dst.len += 1;
+                        }
+                        level += 1;
+                    }
+                }
+            }
+            owner += 1;
+        }
+        let mut level = 0usize;
+        while level <= self.depth {
+            if self.levels[level].len > 24 {
+                let excess = self.levels[level].hits[24];
+                return Err(cmd.node(path[level]).error(ErrorKind::TooManyValues, excess.offset, excess.id));
+            }
+            level += 1;
+        }
+        Ok(())
+    }
+
     pub fn root(&self) -> &Matches { &self.levels[0] }
     pub fn depth(&self) -> usize { self.depth }
 
@@ -194,17 +259,21 @@ impl Matches {
                 if arg.positional() || !(self.override_self || arg.overrides(&arg.id)) { continue; }
                 match arg.action { ArgAction::Count | ArgAction::Append => continue, _ => {} }
             } else if !arg.overrides(&other.id) && !other.overrides(&arg.id) { continue; }
-            let mut write = 0usize;
-            let mut read = 0usize;
-            while read < self.len {
-                if !self.hits[read].id.same(&other.id) {
-                    self.hits[write] = self.hits[read];
-                    write += 1;
-                }
-                read += 1;
-            }
-            self.len = write;
+            self.discard(&other.id);
         }
+    }
+
+    fn discard(&mut self, id: &Text) {
+        let mut write = 0usize;
+        let mut read = 0usize;
+        while read < self.len {
+            if !self.hits[read].id.same(id) {
+                self.hits[write] = self.hits[read];
+                write += 1;
+            }
+            read += 1;
+        }
+        self.len = write;
     }
 
     fn waived(&self, spec: &Spec, arg: &Arg) -> bool {

@@ -47,7 +47,7 @@ Parsing and rendering borrow the definition. Matches own their values.
   `index_of` returns the first explicit value's zero-based byte offset.
 - Nest commands with `subcommand`. Parent options precede the selected
   subcommand. Each level can require a child with `subcommand_required`.
-  IDs, defaults, environment bindings and constraints belong to one scope.
+  IDs, defaults, environment bindings and constraints are local by default.
   Siblings must have distinct names. Separate parents can reuse a name.
 - Parsing returns `error::Error` with kind, command, argument and byte
   offset. Definition errors use offset zero except for invalid defaults,
@@ -330,3 +330,18 @@ for just that option. Chain up to four IDs per argument. Each target
 must be an argument in the same command. After resolution, a missing
 overridden option can receive its default. A required argument is waived
 when its overriding or conflicting alternative is present.
+
+### Global options
+
+Mark an option with `Arg::global(true)` to make it available on the
+declaring command and its descendants. `is_global_set()` reports the
+setting. Inherited options appear in subcommand help and count toward
+the eight-argument limit. An explicit local definition of the same ID
+stops inheritance in that subtree. Global arguments must be optional
+named options. Any referenced constraints must be valid at each level.
+
+For a global `-v` count, `tool -vv build -v` reports one at both levels.
+The deepest explicitly supplied occurrence wins, including the entire
+list for Append. Command-line values and their original byte offsets
+propagate before environment and default handling. A global option
+declared by `build` stays out of the root and sibling matches.

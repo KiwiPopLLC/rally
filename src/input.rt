@@ -147,6 +147,7 @@ impl<'a, const N: usize> Input<'a, N> {
                 }
             }
         }
+        if let Err(e) = result.propagate(command, &path) { return Err(e); }
         // Finalize only the selected path. Siblings can reuse names, IDs
         // and environment keys without influencing the current invocation.
         let mut level = 0usize;

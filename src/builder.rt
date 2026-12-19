@@ -155,6 +155,8 @@ pub struct Arg {
     short_count: usize,
     pub(crate) action: ArgAction,
     pub(crate) parser: ValueParser,
+    pub(crate) shared: bool,
+    pub(crate) inherited: bool,
     pub(crate) required: bool,
     overrides: [Text; 4],
     override_count: usize,
@@ -179,7 +181,7 @@ impl Arg {
             aliases: [Text::empty(); 4], alias_count: 0, visible: [false; 4],
             short_aliases: [0u8; 4], short_count: 0,
             overrides: [Text::empty(); 4], override_count: 0,
-            parser: ValueParser::String, required: false, conflict: Text::empty(),
+            shared: false, inherited: false, parser: ValueParser::String, required: false, conflict: Text::empty(),
             dependency: Text::empty(), env: Text::empty(), default: Text::empty(), has_default: false,
             delimiter: 0, allow_hyphens: false, equals: false, value_name: name, help: Text::empty(), valid: true,
         }
@@ -344,7 +346,11 @@ impl Arg {
 
     pub(crate) fn positional(&self) -> bool { self.short == 0 && self.long.len == 0 }
 
+    pub fn global(mut self, yes: bool) -> Arg { self.shared = yes; self }
+    pub fn is_global_set(&self) -> bool { self.shared }
+
     fn valid_arg(&self) -> bool {
+        if self.shared && (self.required || self.positional()) { return false; }
         if !self.valid || !self.id.label() || !self.value_name.label()
             || !self.default.valid || !self.help.valid { return false; }
         if self.equals && (self.positional() || !self.action.takes_values()) { return false; }
@@ -618,8 +624,29 @@ impl Command {
         self
     }
 
+    // Children are stored after their parents. Stop inheritance at a
+    // locally declared ID and let that command own its subtree.
+    fn inherit(&mut self, start: usize, mut arg: Arg) {
+        if !arg.shared { return; }
+        arg.inherited = true;
+        let mut active = [false; 9];
+        active[0] = true;
+        let mut i = start;
+        while i < self.len {
+            let child = &mut self.children[i];
+            if active[child.parent] && !child.contains(&arg.id) {
+                if child.len == 8 { child.valid = false; return; }
+                child.args[child.len] = arg;
+                child.len += 1;
+                active[i + 1] = true;
+            }
+            i += 1;
+        }
+    }
+
     pub fn arg(mut self, arg: Arg) -> Command {
         if self.root.len >= 8 { self.root.valid = false; return self; }
+        self.inherit(0, arg);
         self.root.args[self.root.len] = arg;
         self.root.len += 1;
         self
@@ -652,6 +679,12 @@ impl Command {
             self.children[self.len] = node;
             self.len += 1;
             i += 1;
+        }
+        let mut j = 0usize;
+        while j < self.root.len {
+            let arg = self.root.args[j];
+            self.inherit(offset - 1, arg);
+            j += 1;
         }
         self
     }
