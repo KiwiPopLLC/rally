@@ -1,6 +1,6 @@
 # Rally
 
-> **Developer preview · v0.1.0-preview.1** · [Install the libraries](https://github.com/KiwiPopLLC/raxum/tree/v0.1.0-preview.1/docs) · [Verification](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md)
+> **Developer preview · v0.1.0-preview.1** · [Install the libraries](https://github.com/KiwiPopLLC/raxum/tree/main/docs) · [Verification](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
 Rally provides a bounded command builder for [Rattle](https://github.com/anthropics/rattle)
 and a small typed parser for server configuration.
@@ -277,3 +277,7 @@ argument is a separate argument of length zero.
 | `bad` | `--help` | 13 |
 | Unset | One 17,000-byte argument | 14 |
 | 5,000 zero digits | `file` | 15 |
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for upstream attribution.
