@@ -1,11 +1,11 @@
 //! Immutable NUL-separated strings supplied by the process loader.
 //! No pointer, mutable reference or unbounded C string escapes this module.
 #[intrinsic = "inputs"]
-unsafe fn inputs() -> *const [*const u8; 6];
+pub unsafe fn inputs() -> *const [*const u8; 6];
 #[intrinsic = "addr"]
-fn address<T>(p: *const T) -> usize;
+pub fn address<T>(p: *const T) -> usize;
 #[intrinsic = "with_addr"]
-fn at<T>(p: *const T, addr: usize) -> *mut T;
+pub fn at<T>(p: *const T, addr: usize) -> *mut T;
 
 #[derive(Drop)]
 pub struct Block { start: *const u8, len: usize }

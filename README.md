@@ -5,6 +5,14 @@
 Rally provides a bounded command builder for [Rattle](https://github.com/anthropics/rattle)
 and a small typed parser for server configuration.
 
+## Standard core on main
+
+For applications combining these libraries, use [crates-standard](crates-standard)
+with the pinned Rattle checkout at `../rattle` and the build command below.
+Use `crates-process-standard` for the process-input cases below.
+Both cores read the same immutable startup blocks. The argument and
+environment limits apply to both builds.
+
 ## Building commands
 
 Import `rally::builder::Command` for the general builder. The original
@@ -109,7 +117,7 @@ fn main() -> u8 {
 ```
 
 These entry points read the immutable startup strings through the
-`core::process` module in the standalone and Rokio bootstraps. Argument
+loader operations in [process.rt](src/process.rt). Argument
 storage holds 16,384 bytes including the executable path and NULs. Each
 selected variable can contribute up to 4,096 input bytes before typed
 validation. Byte offsets refer to the original argument or environment

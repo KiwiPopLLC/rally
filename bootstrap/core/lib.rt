@@ -45,3 +45,10 @@ impl<'a> RefStr<'a> {
 }
 
 pub mod process;
+
+pub mod clone { pub trait Clone { fn clone(&self) -> Self; } }
+pub mod operations {
+    pub use crate::process::{inputs, address as addr, at as with_addr};
+    #[intrinsic = "transmute"]
+    pub unsafe fn transmute<T, U>(value: T) -> U;
+}
