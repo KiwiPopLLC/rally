@@ -2,6 +2,7 @@
 use crate::error::{Error, ErrorKind};
 use crate::{Line, Word};
 
+impl core::clone::Clone for Text { fn clone(&self) -> Self { *self } }
 #[derive(Copy, Drop)]
 pub struct Text {
     pub(crate) bytes: [u8; 48],
@@ -115,6 +116,7 @@ impl Text {
     }
 }
 
+impl core::clone::Clone for ArgAction { fn clone(&self) -> Self { *self } }
 #[derive(Copy, Drop)]
 pub enum ArgAction { Set, SetTrue, SetFalse, Append, Count }
 
@@ -128,6 +130,7 @@ impl ArgAction {
     }
 }
 
+impl core::clone::Clone for ValueParser { fn clone(&self) -> Self { *self } }
 #[derive(Copy, Drop)]
 pub enum ValueParser {
     String,
@@ -143,6 +146,7 @@ impl ValueParser {
     }
 }
 
+impl core::clone::Clone for Arg { fn clone(&self) -> Self { *self } }
 #[derive(Copy, Drop)]
 pub struct Arg {
     pub(crate) id: Text,
@@ -301,6 +305,7 @@ impl Arg {
     }
 }
 
+impl core::clone::Clone for Spec { fn clone(&self) -> Self { *self } }
 #[derive(Copy, Drop)]
 pub(crate) struct Spec {
     // Zero is the top-level command. Node i+1 is children[i].

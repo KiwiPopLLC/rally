@@ -163,7 +163,7 @@ impl Command {
     /// Read argv and the configured environment variables from the loader.
     /// The executable's actual path need not equal the display name.
     pub fn try_get_matches(&self) -> Result<ArgMatches, Error> {
-        let args = core::process::arguments();
+        let args = crate::process::arguments();
         let len = args.len();
         if len == 0 || len > 16384 || args.byte(len - 1) != 0 {
             return Err(self.root.error(ErrorKind::InvalidLength, len, Text::empty()));

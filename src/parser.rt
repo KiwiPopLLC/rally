@@ -3,18 +3,23 @@ use crate::builder::{Arg, ArgAction, Spec, Text, ValueParser};
 use crate::error::{Error, ErrorKind};
 use crate::Word;
 
+impl core::clone::Clone for Value { fn clone(&self) -> Self { *self } }
 #[derive(Copy, Drop)]
 pub enum Value { Text(Text), Bool(bool), U32(u32) }
 
+impl core::clone::Clone for ValueSource { fn clone(&self) -> Self { *self } }
 #[derive(Copy, Drop)]
 pub enum ValueSource { CommandLine, EnvVariable, DefaultValue }
 
+impl core::clone::Clone for Missing { fn clone(&self) -> Self { *self } }
 #[derive(Copy, Drop)]
 pub struct Missing {}
 
+impl core::clone::Clone for Hit { fn clone(&self) -> Self { *self } }
 #[derive(Copy, Drop)]
 struct Hit { id: Text, value: Value, source: ValueSource, offset: usize }
 
+impl core::clone::Clone for Matches { fn clone(&self) -> Self { *self } }
 #[derive(Copy, Drop)]
 pub struct Matches { hits: [Hit; 24], len: usize }
 
@@ -219,7 +224,7 @@ impl Matches {
     }
 
     pub(crate) fn apply_process_env(&mut self, spec: &Spec) -> Result<(), Error> {
-        let vars = core::process::variables();
+        let vars = crate::process::variables();
         let mut i = 0usize;
         while i < spec.len {
             let arg = &spec.args[i];
