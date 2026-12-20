@@ -1,5 +1,7 @@
 # Rally
 
+> **Developer preview · v0.1.0-preview.1** · [Install the libraries](https://github.com/KiwiPopLLC/raxum/tree/v0.1.0-preview.1/docs) · [Verification](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md)
+
 Rally provides a bounded command builder for [Rattle](https://github.com/anthropics/rattle)
 and a small typed parser for server configuration.
 

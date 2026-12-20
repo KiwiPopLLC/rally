@@ -437,7 +437,7 @@ impl Command {
     pub fn subcommand_required(mut self, yes: bool) -> Command { self.root.required = yes; self }
 
     pub(crate) fn node(&self, id: usize) -> &Spec
-        requires { id ≤ self.len }
+        requires { id ≤ self.now.len }
     {
         if id == 0 { &self.root } else { &self.children[id - 1] }
     }
